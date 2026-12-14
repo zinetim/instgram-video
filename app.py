@@ -16,64 +16,74 @@ INSTAGRAM_URL = re.compile(
     r"^https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv)/[\w-]+/?(?:\?.*)?$"
 )
 
-# Render Secret File yolu. Env var təyin olunmayıbsa defolt olaraq bu yol götürülür.
-COOKIES_FILE = os.environ.get("IG_COOKIES_FILE") or "/etc/secrets/cookies.txt"
-
-# Alternativ üsul: cookies.txt-in base64 kodlaşdırılmış məzmunu IG_COOKIES_B64 env dəyişənində.
-# Varsa, startup zamanı /tmp-də cookies.txt yaradılır və o istifadə olunur.
-COOKIES_B64 = os.environ.get("IG_COOKIES_B64", "").strip()
-if COOKIES_B64:
-    try:
-        _runtime_cookies = os.path.join(tempfile.gettempdir(), "ig_cookies.txt")
-        with open(_runtime_cookies, "wb") as fh:
-            fh.write(base64.b64decode(COOKIES_B64))
-        COOKIES_FILE = _runtime_cookies
-    except Exception as exc:
-        print(f"[startup] IG_COOKIES_B64 decode xətası: {exc}", flush=True)
-
 TIMEOUT_SEC = 240
+APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
-def cookies_ready():
-    return bool(COOKIES_FILE) and os.path.isfile(COOKIES_FILE)
+def read_cookie_text(path):
+    """Faylı oxuyur, UTF-8 BOM-u silir, sətir sonlarını \\n-ə çevirir."""
+    with open(path, "rb") as fh:
+        text = fh.read().decode("utf-8", errors="replace")
+    return text.lstrip("\ufeff").replace("\r\n", "\n").replace("\r", "\n")
 
 
-def inspect_cookies(path):
+def inspect_cookie_text(text):
     """Yalnız sayları qaytarır: (cookie sətirləri, formatı səhv olanlar, sessionid var?).
     Cookie dəyərləri heç vaxt loglanmır."""
-    with open(path, encoding="utf-8", errors="replace") as fh:
-        raw_lines = [ln.rstrip("\r\n") for ln in fh]
-
     entries = []
-    for ln in raw_lines:
+    for ln in text.split("\n"):
         if ln.startswith("#HttpOnly_"):
-            ln = ln[len("#HttpOnly_"):]
-        elif not ln.strip() or ln.startswith("#"):
-            continue
-        entries.append(ln)
+            entries.append(ln[len("#HttpOnly_"):])
+        elif ln.strip() and not ln.startswith("#"):
+            entries.append(ln)
 
-    bad = [ln for ln in entries if ln.count("\t") != 6]
-    has_session = any(
-        ln.split("\t")[5] == "sessionid" for ln in entries if ln.count("\t") == 6
-    )
-    return len(entries), len(bad), has_session
+    bad = 0
+    has_session = False
+    for entry in entries:
+        fields = entry.split("\t")
+        if len(fields) != 7:
+            bad += 1
+        elif fields[5] == "sessionid":
+            has_session = True
+    return len(entries), bad, has_session
 
 
-# Startup zamanı Render logunda görünən diaqnostika
-print(
-    f"[startup] IG_COOKIES_FILE env={os.environ.get('IG_COOKIES_FILE')!r}, "
-    f"istifadə olunan yol={COOKIES_FILE}",
-    flush=True,
-)
-if os.path.isdir("/etc/secrets"):
-    print(f"[startup] /etc/secrets məzmunu: {os.listdir('/etc/secrets')}", flush=True)
-else:
-    print("[startup] /etc/secrets qovluğu yoxdur. Secret File əlavə olunmayıb.", flush=True)
+def find_cookie_source():
+    """Cookies mənbəyini tapır. Sıra:
+    1) IG_COOKIES_B64 (base64 mətn, ən etibarlı üsul)
+    2) IG_COOKIES_FILE və ya /etc/secrets/cookies.txt (Render Secret File)
+    3) layihə qovluğunda cookies.txt (lokal işlətmə üçün)
+    """
+    b64 = os.environ.get("IG_COOKIES_B64", "").strip()
+    if b64:
+        try:
+            path = os.path.join(tempfile.gettempdir(), "ig_cookies_source.txt")
+            with open(path, "wb") as fh:
+                fh.write(base64.b64decode(b64))
+            return path, "IG_COOKIES_B64"
+        except Exception as exc:
+            print(f"[startup] IG_COOKIES_B64 decode xətası: {exc}", flush=True)
 
-if cookies_ready():
-    print("[startup] Instagram cookies tapıldı.", flush=True)
+    candidates = [
+        os.environ.get("IG_COOKIES_FILE", ""),
+        "/etc/secrets/cookies.txt",
+        os.path.join(APP_DIR, "cookies.txt"),
+    ]
+    for path in candidates:
+        if path and os.path.isfile(path):
+            return path, path
+    return None, None
+
+
+# Startup: cookies yoxlanışı (yalnız saylar loglanır)
+COOKIE_SRC, COOKIE_LABEL = find_cookie_source()
+COOKIES_OK = False
+
+if COOKIE_SRC:
     try:
-        total, bad, has_session = inspect_cookies(COOKIES_FILE)
+        total, bad, has_session = inspect_cookie_text(read_cookie_text(COOKIE_SRC))
+        COOKIES_OK = total > 0 and bad == 0 and has_session
+        print(f"[startup] cookies mənbəyi: {COOKIE_LABEL}", flush=True)
         print(
             f"[startup] cookies: {total} sətir, formatı səhv {bad}, "
             f"sessionid var: {has_session}",
@@ -82,7 +92,11 @@ if cookies_ready():
     except Exception as exc:
         print(f"[startup] cookies faylı oxunmadı: {exc}", flush=True)
 else:
-    print("[startup] DİQQƏT: cookies faylı tapılmadı. Instagram 401 verə bilər.", flush=True)
+    print(
+        "[startup] DİQQƏT: cookies mənbəyi tapılmadı "
+        "(IG_COOKIES_B64 / Secret File / cookies.txt).",
+        flush=True,
+    )
 
 
 PAGE = """<!doctype html>
@@ -158,6 +172,13 @@ def download():
     if not INSTAGRAM_URL.match(url):
         return "Yalnız instagram.com/p/, /reel/ və ya /tv/ linkləri qəbul olunur.", 400
 
+    if not COOKIES_OK:
+        return (
+            "Instagram cookies hazır deyil. Render-də IG_COOKIES_B64 dəyişənini yoxlayın "
+            "və logda [startup] sətirlərinə baxın.",
+            503,
+        )
+
     workdir = tempfile.mkdtemp(prefix="igdl_")
     cookie_dir = tempfile.mkdtemp(prefix="igck_")
 
@@ -167,23 +188,25 @@ def download():
         shutil.rmtree(cookie_dir, ignore_errors=True)
         return response
 
-    cmd = [sys.executable, "-m", "gallery_dl", "-d", workdir]
+    # gallery-dl orijinal faylı dəyişə bilməsin deyə işçi nüsxə ilə işləyirik
+    cookie_copy = os.path.join(cookie_dir, "cookies.txt")
+    with open(cookie_copy, "w", encoding="utf-8", newline="\n") as fh:
+        fh.write(read_cookie_text(COOKIE_SRC))
 
-    if cookies_ready():
-        # Secret File-ı olduğu kimi saxlamaq üçün nüsxəsi ilə işləyirik
-        cookie_copy = os.path.join(cookie_dir, "cookies.txt")
-        shutil.copyfile(COOKIES_FILE, cookie_copy)
-        cmd += ["--cookies", cookie_copy]
-
-    cmd.append(url)
+    cmd = [
+        sys.executable, "-m", "gallery_dl",
+        "-d", workdir,
+        "--cookies", cookie_copy,
+        url,
+    ]
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
         return "Vaxt bitdi. Yenidən cəhd edin.", 504
 
-    log = (proc.stderr or proc.stdout or "").strip()
-    print(f"[download] url={url} returncode={proc.returncode}", flush=True)
+    log = f"{proc.stderr or ''}\n{proc.stdout or ''}".strip()
+    print(f"[download] returncode={proc.returncode} url={url}", flush=True)
     if log:
         print(f"[download] log: {log[-800:]}", flush=True)
 
@@ -195,21 +218,13 @@ def download():
     ]
 
     if not files:
-        if "401" in log or "403" in log or "login" in log.lower():
-            if cookies_ready():
-                msg = (
-                    "Instagram cookies-i qəbul etmədi. Sessiya bitmiş ola bilər "
-                    "və ya Instagram bu serveri bloklamış ola bilər. "
-                    "cookies.txt faylını yenidən export edib Render-də yeniləyin."
-                )
-            else:
-                msg = (
-                    "Instagram giriş tələb edir, amma cookies faylı tapılmadı. "
-                    "Render → Environment → Secret Files-da cookies.txt olduğunu "
-                    "və IG_COOKIES_FILE = /etc/secrets/cookies.txt olduğunu yoxlayın."
-                )
-            return msg, 401
-
+        if re.search(r"\b40[13]\b", log) or "login" in log.lower():
+            return (
+                "Instagram bu cookies ilə girişi qəbul etmədi. Sessiya bitmiş ola bilər "
+                "və ya Instagram Render serverini bloklamış ola bilər. "
+                "Yeni cookies export edin, və ya kodu öz kompüterinizdə işlədin.",
+                401,
+            )
         return f"Media yüklənmədi. Log: {log[-400:]}", 422
 
     if len(files) == 1:
