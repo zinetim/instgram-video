@@ -15,8 +15,8 @@ INSTAGRAM_URL = re.compile(
     r"^https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv)/[\w-]+/?(?:\?.*)?$"
 )
 
-# Render Secret File yolu (render.yaml-da təyin olunub)
-COOKIES_FILE = os.environ.get("IG_COOKIES_FILE", "")
+# Render Secret File yolu. Env var təyin olunmayıbsa defolt olaraq bu yol götürülür.
+COOKIES_FILE = os.environ.get("IG_COOKIES_FILE") or "/etc/secrets/cookies.txt"
 
 TIMEOUT_SEC = 240
 
@@ -26,14 +26,20 @@ def cookies_ready():
 
 
 # Startup zamanı Render logunda görünən diaqnostika
-if cookies_ready():
-    print(f"[startup] Instagram cookies tapıldı: {COOKIES_FILE}", flush=True)
+print(
+    f"[startup] IG_COOKIES_FILE env={os.environ.get('IG_COOKIES_FILE')!r}, "
+    f"istifadə olunan yol={COOKIES_FILE}",
+    flush=True,
+)
+if os.path.isdir("/etc/secrets"):
+    print(f"[startup] /etc/secrets məzmunu: {os.listdir('/etc/secrets')}", flush=True)
 else:
-    print(
-        "[startup] DİQQƏT: cookies faylı tapılmadı. Instagram 401 verə bilər. "
-        f"IG_COOKIES_FILE={COOKIES_FILE or '(boş)'}",
-        flush=True,
-    )
+    print("[startup] /etc/secrets qovluğu yoxdur. Secret File əlavə olunmayıb.", flush=True)
+
+if cookies_ready():
+    print("[startup] Instagram cookies tapıldı.", flush=True)
+else:
+    print("[startup] DİQQƏT: cookies faylı tapılmadı. Instagram 401 verə bilər.", flush=True)
 
 
 PAGE = """<!doctype html>
