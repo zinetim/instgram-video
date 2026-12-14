@@ -201,8 +201,37 @@ def resolve_share_url(url: str, cookie_file=None):
         return None
 
 
+def choose_preview_url(formats):
+    """
+    Önizləmə üçün birbaşa link seçir. Səsli (həm video, həm audio olan) formatlar üstün tutulur,
+    çünki yalnız video olan format brauzerdə səssiz oynayır.
+    Qaytarır: (url, növ) — növ: 'combined' | 'video-only' | None
+    """
+    def has_video(f):
+        return f.get("vcodec") not in (None, "none")
+
+    def has_audio(f):
+        return f.get("acodec") not in (None, "none")
+
+    with_url = [f for f in formats if f.get("url")]
+
+    combined = [f for f in with_url if f.get("ext") == "mp4" and has_video(f) and has_audio(f)]
+    if combined:
+        avc = [f for f in combined if str(f.get("vcodec", "")).startswith("avc1")]
+        pool = avc or combined
+        best = max(pool, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
+        return best["url"], "combined"
+
+    video_only = [f for f in with_url if f.get("ext") == "mp4" and has_video(f)]
+    if video_only:
+        best = max(video_only, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
+        return best["url"], "video-only"
+
+    return None, None
+
+
 def get_preview_info(url: str, cookie_file):
-    """Önizləmə üçün birbaşa video linki və şəkil qaytarır: (video_url, thumbnail, xəta)."""
+    """Önizləmə üçün (video_url, thumbnail, xəta) qaytarır."""
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -224,28 +253,14 @@ def get_preview_info(url: str, cookie_file):
         return None, None, "Video tapılmadı. Linki yoxlayın."
 
     thumbnail = info.get("thumbnail")
-    formats = info.get("formats") or []
+    video_url, kind = choose_preview_url(info.get("formats") or [])
+    if not video_url and info.get("url"):
+        video_url, kind = info["url"], "top-level"
+    if not video_url:
+        return None, None, "Video tapılmadı. Hesab gizli ola bilər və ya Instagram giriş tələb edir."
 
-    avc_formats = [
-        f for f in formats
-        if f.get("ext") == "mp4"
-        and f.get("url")
-        and str(f.get("vcodec", "")).startswith("avc1")
-        and f.get("acodec") != "none"
-    ]
-    if avc_formats:
-        best = max(avc_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
-        return best["url"], thumbnail, None
-
-    mp4_formats = [f for f in formats if f.get("ext") == "mp4" and f.get("url")]
-    if mp4_formats:
-        best = max(mp4_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
-        return best["url"], thumbnail, None
-
-    if info.get("url"):
-        return info["url"], thumbnail, None
-
-    return None, None, "Video tapılmadı. Hesab gizli ola bilər və ya Instagram giriş tələb edir."
+    app.logger.info("Preview format kind=%s", kind)
+    return video_url, thumbnail, None
 
 
 # ---------- FFmpeg emalı ----------
@@ -323,25 +338,17 @@ def prepare_for_tiktok(input_path: str, output_path: str) -> bool:
 
 # ---------- Yükləmə prosesi ----------
 
-def run_download(ig_url: str, cookie_file, temp_dir: str):
-    if is_share_link(ig_url):
-        resolved = resolve_share_url(ig_url, cookie_file)
-        if not resolved:
-            return "Paylaşma linki etibarsızdır.", 400
-        ig_url = resolved
+# Əvvəl səs və görüntü ayrı-ayrılıqda birləşdirilir; nəticədə səs yoxdursa, hazır birləşmiş format sınanır
+DOWNLOAD_FORMATS = ("bv*+ba/b", "b")
 
-    if not is_instagram_url(ig_url):
-        return "Keçərsiz link.", 400
 
-    raw_template = os.path.join(temp_dir, "raw.%(ext)s")
-    ready_out = os.path.join(temp_dir, "tiktok_ready.mp4")
-
+def ydl_download(ig_url: str, cookie_file, temp_dir: str, fmt: str):
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
-        "outtmpl": raw_template,
+        "outtmpl": os.path.join(temp_dir, "raw.%(ext)s"),
         "ffmpeg_location": FFMPEG_PATH,
-        "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
+        "format": fmt,
         "merge_output_format": "mp4",
         "playlist_items": "1",
     }
@@ -352,15 +359,42 @@ def run_download(ig_url: str, cookie_file, temp_dir: str):
         info = ydl.extract_info(ig_url, download=True)
         media = pick_media_info(info)
         if not media:
-            return "Video tapılmadı.", 404
+            return None, None
         raw_file = ydl.prepare_filename(media)
 
     if not raw_file.endswith(".mp4"):
         base, _ = os.path.splitext(raw_file)
         if os.path.exists(base + ".mp4"):
             raw_file = base + ".mp4"
+    return media, raw_file
 
-    if not os.path.exists(raw_file):
+
+def run_download(ig_url: str, cookie_file, temp_dir: str):
+    if is_share_link(ig_url):
+        resolved = resolve_share_url(ig_url, cookie_file)
+        if not resolved:
+            return "Paylaşma linki etibarsızdır.", 400
+        ig_url = resolved
+
+    if not is_instagram_url(ig_url):
+        return "Keçərsiz link.", 400
+
+    media, raw_file = None, None
+    for attempt, fmt in enumerate(DOWNLOAD_FORMATS):
+        if attempt > 0:
+            for name in os.listdir(temp_dir):
+                os.remove(os.path.join(temp_dir, name))
+        media, raw_file = ydl_download(ig_url, cookie_file, temp_dir, fmt)
+        if not media:
+            return "Video tapılmadı.", 404
+        if not raw_file or not os.path.exists(raw_file):
+            continue
+        _, has_audio = probe_streams(raw_file)
+        app.logger.info("Download format=%s has_audio=%s", fmt, has_audio)
+        if has_audio:
+            break
+
+    if not raw_file or not os.path.exists(raw_file):
         return "Video hazırlana bilmədi.", 502
 
     duration = media.get("duration") or 0
@@ -369,6 +403,7 @@ def run_download(ig_url: str, cookie_file, temp_dir: str):
     if os.path.getsize(raw_file) > MAX_FILE_BYTES:
         return f"Fayl çox böyükdür. Maksimum {MAX_FILE_BYTES // (1024 * 1024)} MB.", 413
 
+    ready_out = os.path.join(temp_dir, "tiktok_ready.mp4")
     if not prepare_for_tiktok(raw_file, ready_out):
         return "Video TikTok formatına çevrilə bilmədi.", 502
 
@@ -452,6 +487,44 @@ def download_video():
         if cookie_file and os.path.exists(cookie_file):
             os.remove(cookie_file)
         _download_slots.release()
+
+
+@app.route("/formats")
+def formats_debug():
+    """Diaqnostika: yalnız ENABLE_DEBUG=1 olanda açılır. Format məlumatı göstərir, URL-lər göstərilmir."""
+    if os.environ.get("ENABLE_DEBUG") != "1":
+        return "Not found", 404
+    if is_rate_limited("preview", PREVIEW_LIMIT):
+        return jsonify({"error": "Çox sorğu"}), 429
+
+    url = request.args.get("url", "").strip()
+    if not is_instagram_url(url):
+        return jsonify({"error": "Instagram Reels və ya Post linki daxil edin"}), 400
+
+    cookie_file = get_cookie_file()
+    try:
+        opts = {"quiet": True, "no_warnings": True, "skip_download": True, "playlist_items": "1"}
+        if cookie_file:
+            opts["cookiefile"] = cookie_file
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = pick_media_info(ydl.extract_info(url, download=False)) or {}
+        rows = [
+            {
+                "format_id": f.get("format_id"),
+                "ext": f.get("ext"),
+                "vcodec": f.get("vcodec"),
+                "acodec": f.get("acodec"),
+                "height": f.get("height"),
+                "has_url": bool(f.get("url")),
+            }
+            for f in (info.get("formats") or [])
+        ]
+        return jsonify({"count": len(rows), "formats": rows})
+    except Exception as exc:
+        return jsonify({"error": friendly_error(exc)}), 502
+    finally:
+        if cookie_file and os.path.exists(cookie_file):
+            os.remove(cookie_file)
 
 
 @app.route("/health")
