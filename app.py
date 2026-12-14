@@ -38,6 +38,27 @@ def cookies_ready():
     return bool(COOKIES_FILE) and os.path.isfile(COOKIES_FILE)
 
 
+def inspect_cookies(path):
+    """Yalnız sayları qaytarır: (cookie sətirləri, formatı səhv olanlar, sessionid var?).
+    Cookie dəyərləri heç vaxt loglanmır."""
+    with open(path, encoding="utf-8", errors="replace") as fh:
+        raw_lines = [ln.rstrip("\r\n") for ln in fh]
+
+    entries = []
+    for ln in raw_lines:
+        if ln.startswith("#HttpOnly_"):
+            ln = ln[len("#HttpOnly_"):]
+        elif not ln.strip() or ln.startswith("#"):
+            continue
+        entries.append(ln)
+
+    bad = [ln for ln in entries if ln.count("\t") != 6]
+    has_session = any(
+        ln.split("\t")[5] == "sessionid" for ln in entries if ln.count("\t") == 6
+    )
+    return len(entries), len(bad), has_session
+
+
 # Startup zamanı Render logunda görünən diaqnostika
 print(
     f"[startup] IG_COOKIES_FILE env={os.environ.get('IG_COOKIES_FILE')!r}, "
@@ -51,6 +72,15 @@ else:
 
 if cookies_ready():
     print("[startup] Instagram cookies tapıldı.", flush=True)
+    try:
+        total, bad, has_session = inspect_cookies(COOKIES_FILE)
+        print(
+            f"[startup] cookies: {total} sətir, formatı səhv {bad}, "
+            f"sessionid var: {has_session}",
+            flush=True,
+        )
+    except Exception as exc:
+        print(f"[startup] cookies faylı oxunmadı: {exc}", flush=True)
 else:
     print("[startup] DİQQƏT: cookies faylı tapılmadı. Instagram 401 verə bilər.", flush=True)
 
