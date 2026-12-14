@@ -1,16 +1,16 @@
 import os
 import re
 import tempfile
+import subprocess
 from urllib.parse import urlparse, parse_qs, unquote
 from http.cookiejar import MozillaCookieJar
 import yt_dlp
 import requests
 import imageio_ffmpeg
-from flask import Flask, render_template, request, Response, stream_with_context, after_this_request, send_file
+from flask import Flask, render_template, request, after_this_request, send_file
 
 app = Flask(__name__)
 
-# FFmpeg yolunu avtomatik təyin edirik (TikTok üçün H.264/AAC birləşdirilməsi üçün)
 FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
 
 IG_PATTERN = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
@@ -20,7 +20,7 @@ def is_instagram_url(url: str) -> bool:
     return "instagram.com" in url and bool(IG_PATTERN.search(url))
 
 
-def extract_clean_ig_url(raw_url: str) -> str | None:
+def extract_clean_ig_url(raw_url: str):
     if not raw_url:
         return None
     decoded = unquote(raw_url).replace("\\/", "/")
@@ -31,25 +31,23 @@ def extract_clean_ig_url(raw_url: str) -> str | None:
     return None
 
 
-def get_cookie_file() -> str | None:
+def get_cookie_file():
     cookie_content = os.environ.get("IG_COOKIES", "").strip()
     if not cookie_content:
         return None
-
     fd, path = tempfile.mkstemp(suffix=".txt", prefix="ig_cookies_")
     with os.fdopen(fd, "w", encoding="utf-8") as f:
         f.write(cookie_content)
     return path
 
 
-def resolve_share_url(url: str, cookie_file: str | None = None) -> str | None:
+def resolve_share_url(url: str, cookie_file=None):
     session = requests.Session()
     session.headers.update({
         "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     })
-
     if cookie_file and os.path.exists(cookie_file):
         try:
             jar = MozillaCookieJar(cookie_file)
@@ -57,27 +55,22 @@ def resolve_share_url(url: str, cookie_file: str | None = None) -> str | None:
             session.cookies.update(jar)
         except Exception:
             pass
-
     try:
         resp = session.get(url, allow_redirects=True, timeout=12)
-
         for r in resp.history + [resp]:
             clean = extract_clean_ig_url(r.url)
             if clean:
                 return clean
-
             parsed = urlparse(r.url)
             qs = parse_qs(parsed.query)
             if "next" in qs:
                 clean = extract_clean_ig_url(qs["next"][0])
                 if clean:
                     return clean
-
             loc = r.headers.get("Location", "")
             clean = extract_clean_ig_url(loc)
             if clean:
                 return clean
-
         html_patterns = [
             r'<link[^>]+rel="canonical"[^>]+href="([^"]+)"',
             r'<meta[^>]+property="og:url"[^>]+content="([^"]+)"',
@@ -93,14 +86,12 @@ def resolve_share_url(url: str, cookie_file: str | None = None) -> str | None:
                 clean = extract_clean_ig_url(found)
                 if clean:
                     return clean
-
         return None
     except Exception:
         return None
 
 
-def get_preview_info(url: str, cookie_file: str | None) -> tuple[str | None, str | None]:
-    """Önizləmə üçün H.264 uyğun birbaşa video linki və şəkli qaytarır."""
+def get_preview_info(url: str, cookie_file):
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -109,17 +100,13 @@ def get_preview_info(url: str, cookie_file: str | None) -> tuple[str | None, str
     }
     if cookie_file:
         ydl_opts["cookiefile"] = cookie_file
-
     try:
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(url, download=False)
             if not info:
                 return None, None
-
             formats = info.get("formats") or []
             thumbnail = info.get("thumbnail")
-
-            # Əvvəlcə TikTok və brauzerlərə 100% uyğun H.264 (avc1) + səsli mp4 axtarırıq
             avc_formats = [
                 f for f in formats
                 if f.get("ext") == "mp4"
@@ -130,16 +117,48 @@ def get_preview_info(url: str, cookie_file: str | None) -> tuple[str | None, str
             if avc_formats:
                 best = max(avc_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
                 return best["url"], thumbnail
-
-            # Əgər birləşmiş yoxdursa, istənilən mp4 formatını götürürük
             mp4_formats = [f for f in formats if f.get("ext") == "mp4" and f.get("url")]
             if mp4_formats:
                 best = max(mp4_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
                 return best["url"], thumbnail
-
             return info.get("url"), thumbnail
     except Exception:
         return None, None
+
+
+def transcode_for_tiktok(input_path: str, output_path: str) -> bool:
+    """
+    TikTok üçün məcburi yenidən kodlaşdırma: H.264 + AAC, yuv420p, faststart.
+    9:16 şaquli ekran üçün tövsiyə olunur, orijinal nisbəti qoruyaraq miqyaslayın və qara haşiyə əlavə edin.
+    """
+    vf = (
+        "scale=1080:1920:force_original_aspect_ratio=decrease,"
+        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
+        "setsar=1"
+    )
+    cmd = [
+        FFMPEG_PATH,
+        "-y",
+        "-i", input_path,
+        "-vf", vf,
+        "-c:v", "libx264",
+        "-preset", "medium",
+        "-crf", "22",
+        "-profile:v", "high",
+        "-level", "4.1",
+        "-pix_fmt", "yuv420p",
+        "-c:a", "aac",
+        "-b:a", "192k",
+        "-ar", "48000",
+        "-ac", "2",
+        "-movflags", "+faststart",
+        output_path,
+    ]
+    try:
+        result = subprocess.run(cmd, capture_output=True, timeout=280)
+        return result.returncode == 0 and os.path.exists(output_path)
+    except Exception:
+        return False
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -148,22 +167,16 @@ def index():
     video_url = None
     thumbnail = None
     submitted_url = ""
-
     if request.method == "POST":
         submitted_url = request.form.get("url", "").strip()
         cookie_file = get_cookie_file()
-
         try:
             if "instagram.com/share" in submitted_url or "/share/" in submitted_url:
                 resolved = resolve_share_url(submitted_url, cookie_file)
                 if not resolved:
-                    error = (
-                        "Paylaşma linki açıla bilmədi. Zəhmət olmasa Instagram-da videonu açıb "
-                        "linki yenidən kopyalayın."
-                    )
+                    error = "Paylaşma linki açıla bilmədi. Zəhmət olmasa Instagram-da videonu açıb linki yenidən kopyalayın."
                 else:
                     submitted_url = resolved
-
             if not error:
                 if not submitted_url or not is_instagram_url(submitted_url):
                     error = "Zəhmət olmasa etibarlı Instagram Reels və ya Post linki daxil edin."
@@ -174,7 +187,6 @@ def index():
         finally:
             if cookie_file and os.path.exists(cookie_file):
                 os.remove(cookie_file)
-
     return render_template(
         "index.html",
         error=error,
@@ -189,7 +201,8 @@ def download_video():
     ig_url = request.args.get("url", "").strip()
     cookie_file = get_cookie_file()
     temp_dir = tempfile.mkdtemp(prefix="ig_dl_")
-    output_template = os.path.join(temp_dir, "tiktok_ready.%(ext)s")
+    output_template = os.path.join(temp_dir, "raw.%(ext)s")
+    transcode_out = os.path.join(temp_dir, "tiktok_ready.mp4")
 
     try:
         if "instagram.com/share" in ig_url or "/share/" in ig_url:
@@ -201,36 +214,33 @@ def download_video():
         if not ig_url or not is_instagram_url(ig_url):
             return "Keçərsiz link.", 400
 
-        # TikTok-un qəbul etdiyi H.264 (avc1) video + AAC (mp4a) audio formatını yükləyib birləşdiririk
+        # Addım 1: yt-dlp endirir (əvvəlcə orijinal faylı əldə edin)
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
             "outtmpl": output_template,
             "ffmpeg_location": FFMPEG_PATH,
-            "format": (
-                "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
-                "best[ext=mp4][vcodec^=avc1]/"
-                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-                "best[ext=mp4]/best"
-            ),
+            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
             "merge_output_format": "mp4",
-            "postprocessor_args": {
-                "merger": ["-c:v", "copy", "-c:a", "aac", "-movflags", "+faststart"]
-            },
         }
         if cookie_file:
             ydl_opts["cookiefile"] = cookie_file
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(ig_url, download=True)
-            final_file = ydl.prepare_filename(info)
-            if not final_file.endswith(".mp4"):
-                base, _ = os.path.splitext(final_file)
+            raw_file = ydl.prepare_filename(info)
+            if not raw_file.endswith(".mp4"):
+                base, _ = os.path.splitext(raw_file)
                 if os.path.exists(base + ".mp4"):
-                    final_file = base + ".mp4"
+                    raw_file = base + ".mp4"
 
-        if not os.path.exists(final_file):
+        if not os.path.exists(raw_file):
             return "Video hazırlana bilmədi.", 502
+
+        # Addım 2: TikTok uyğun formatına məcburi transkodlaşdırma
+        ok = transcode_for_tiktok(raw_file, transcode_out)
+        if not ok:
+            return "Video TikTok formatına çevrilə bilmədi.", 502
 
         @after_this_request
         def cleanup(response):
@@ -243,9 +253,9 @@ def download_video():
             return response
 
         return send_file(
-            final_file,
+            transcode_out,
             as_attachment=True,
-            download_name="instagram_video.mp4",
+            download_name="tiktok_video.mp4",
             mimetype="video/mp4",
         )
 
