@@ -110,18 +110,28 @@ def index():
 
 @app.route("/download")
 def download_video():
-    """
-    Brauzerə birbaşa video axını ötürür.
-    video_url birbaşa Instagram CDN linkidir, cookie tələb etmir.
-    """
-    video_url = request.args.get("url", "").strip()
-    if not video_url or not video_url.startswith("https://"):
-        return "Keçərsiz yükləmə linki.", 400
+    ig_url = request.args.get("url", "").strip()
+    if not ig_url or not is_instagram_url(ig_url):
+        return "Keçərsiz link.", 400
+
+    cookie_file = get_cookie_file()
+    try:
+        # Hər dəfə yenidən çıxar, CDN linkinin ən son olmasını təmin et
+        video_url, _ = download_video_direct(ig_url, cookie_file)
+    finally:
+        if cookie_file and os.path.exists(cookie_file):
+            os.remove(cookie_file)
+
+    if not video_url:
+        return "Video linki əldə edilə bilmədi.", 502
 
     try:
         upstream = requests.get(
             video_url,
-            headers={"User-Agent": "Mozilla/5.0"},
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
+                "Referer": "https://www.instagram.com/",  # Əlavə Referer
+            },
             stream=True,
             timeout=30,
         )
