@@ -15,10 +15,26 @@ INSTAGRAM_URL = re.compile(
     r"^https?://(?:www\.)?instagram\.com/(?:p|reel|reels|tv)/[\w-]+/?(?:\?.*)?$"
 )
 
-# Ixtiyari: Instagram login tələb etdikdə cookies faylının yolu (Render Secret File)
+# Render Secret File yolu (render.yaml-da təyin olunub)
 COOKIES_FILE = os.environ.get("IG_COOKIES_FILE", "")
 
 TIMEOUT_SEC = 240
+
+
+def cookies_ready():
+    return bool(COOKIES_FILE) and os.path.isfile(COOKIES_FILE)
+
+
+# Startup zamanı Render logunda görünən diaqnostika
+if cookies_ready():
+    print(f"[startup] Instagram cookies tapıldı: {COOKIES_FILE}", flush=True)
+else:
+    print(
+        "[startup] DİQQƏT: cookies faylı tapılmadı. Instagram 401 verə bilər. "
+        f"IG_COOKIES_FILE={COOKIES_FILE or '(boş)'}",
+        flush=True,
+    )
+
 
 PAGE = """<!doctype html>
 <html lang="az">
@@ -94,17 +110,33 @@ def download():
         return "Yalnız instagram.com/p/, /reel/ və ya /tv/ linkləri qəbul olunur.", 400
 
     workdir = tempfile.mkdtemp(prefix="igdl_")
+    cookie_dir = tempfile.mkdtemp(prefix="igck_")
+
+    @after_this_request
+    def cleanup(response):
+        shutil.rmtree(workdir, ignore_errors=True)
+        shutil.rmtree(cookie_dir, ignore_errors=True)
+        return response
 
     cmd = [sys.executable, "-m", "gallery_dl", "-d", workdir]
-    if COOKIES_FILE and os.path.isfile(COOKIES_FILE):
-        cmd += ["--cookies", COOKIES_FILE]
+
+    if cookies_ready():
+        # Secret File-ı olduğu kimi saxlamaq üçün nüsxəsi ilə işləyirik
+        cookie_copy = os.path.join(cookie_dir, "cookies.txt")
+        shutil.copyfile(COOKIES_FILE, cookie_copy)
+        cmd += ["--cookies", cookie_copy]
+
     cmd.append(url)
 
     try:
         proc = subprocess.run(cmd, capture_output=True, text=True, timeout=TIMEOUT_SEC)
     except subprocess.TimeoutExpired:
-        shutil.rmtree(workdir, ignore_errors=True)
         return "Vaxt bitdi. Yenidən cəhd edin.", 504
+
+    log = (proc.stderr or proc.stdout or "").strip()
+    print(f"[download] url={url} returncode={proc.returncode}", flush=True)
+    if log:
+        print(f"[download] log: {log[-800:]}", flush=True)
 
     files = [
         os.path.join(root, name)
@@ -114,8 +146,21 @@ def download():
     ]
 
     if not files:
-        shutil.rmtree(workdir, ignore_errors=True)
-        log = (proc.stderr or proc.stdout or "").strip()
+        if "401" in log or "403" in log or "login" in log.lower():
+            if cookies_ready():
+                msg = (
+                    "Instagram cookies-i qəbul etmədi. Sessiya bitmiş ola bilər "
+                    "və ya Instagram bu serveri bloklamış ola bilər. "
+                    "cookies.txt faylını yenidən export edib Render-də yeniləyin."
+                )
+            else:
+                msg = (
+                    "Instagram giriş tələb edir, amma cookies faylı tapılmadı. "
+                    "Render → Environment → Secret Files-da cookies.txt olduğunu "
+                    "və IG_COOKIES_FILE = /etc/secrets/cookies.txt olduğunu yoxlayın."
+                )
+            return msg, 401
+
         return f"Media yüklənmədi. Log: {log[-400:]}", 422
 
     if len(files) == 1:
@@ -127,11 +172,6 @@ def download():
             for f in files:
                 zf.write(f, arcname=os.path.basename(f))
         filename = "instagram_media.zip"
-
-    @after_this_request
-    def cleanup(response):
-        shutil.rmtree(workdir, ignore_errors=True)
-        return response
 
     return send_file(path, as_attachment=True, download_name=filename)
 
