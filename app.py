@@ -1,3 +1,4 @@
+import base64
 import os
 import re
 import shutil
@@ -17,6 +18,18 @@ INSTAGRAM_URL = re.compile(
 
 # Render Secret File yolu. Env var təyin olunmayıbsa defolt olaraq bu yol götürülür.
 COOKIES_FILE = os.environ.get("IG_COOKIES_FILE") or "/etc/secrets/cookies.txt"
+
+# Alternativ üsul: cookies.txt-in base64 kodlaşdırılmış məzmunu IG_COOKIES_B64 env dəyişənində.
+# Varsa, startup zamanı /tmp-də cookies.txt yaradılır və o istifadə olunur.
+COOKIES_B64 = os.environ.get("IG_COOKIES_B64", "").strip()
+if COOKIES_B64:
+    try:
+        _runtime_cookies = os.path.join(tempfile.gettempdir(), "ig_cookies.txt")
+        with open(_runtime_cookies, "wb") as fh:
+            fh.write(base64.b64decode(COOKIES_B64))
+        COOKIES_FILE = _runtime_cookies
+    except Exception as exc:
+        print(f"[startup] IG_COOKIES_B64 decode xətası: {exc}", flush=True)
 
 TIMEOUT_SEC = 240
 
