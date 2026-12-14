@@ -48,23 +48,9 @@
             margin-bottom: 10px;
             letter-spacing: 0.3px;
         }
-        h1 {
-            font-size: 24px;
-            margin: 0 0 8px;
-            font-weight: 800;
-        }
-        .subtitle {
-            color: var(--muted);
-            font-size: 14px;
-            margin: 0 0 22px;
-            line-height: 1.4;
-        }
-        .input-group {
-            position: relative;
-            display: flex;
-            align-items: center;
-            margin-bottom: 14px;
-        }
+        h1 { font-size: 24px; margin: 0 0 8px; font-weight: 800; }
+        .subtitle { color: var(--muted); font-size: 14px; margin: 0 0 22px; line-height: 1.4; }
+        .input-group { position: relative; display: flex; align-items: center; margin-bottom: 14px; }
         input[type="text"] {
             width: 100%;
             padding: 15px 85px 15px 15px;
@@ -74,9 +60,7 @@
             outline: none;
             transition: border-color 0.2s;
         }
-        input[type="text"]:focus {
-            border-color: #dc2743;
-        }
+        input[type="text"]:focus { border-color: #dc2743; }
         .paste-btn {
             position: absolute;
             right: 8px;
@@ -105,10 +89,7 @@
         }
         .submit-btn:hover { opacity: 0.94; }
         .submit-btn:active { transform: scale(0.99); }
-        .submit-btn:disabled {
-            opacity: 0.65;
-            cursor: not-allowed;
-        }
+        .submit-btn:disabled { opacity: 0.65; cursor: not-allowed; }
         .error-box {
             margin-top: 18px;
             padding: 13px 15px;
@@ -118,6 +99,7 @@
             border-radius: 12px;
             font-size: 14px;
             line-height: 1.4;
+            text-align: left;
         }
         .result-box {
             margin-top: 24px;
@@ -146,11 +128,7 @@
             transition: background 0.2s;
         }
         .download-btn:hover { background: var(--download-hover); }
-        .footer {
-            margin-top: 20px;
-            font-size: 12px;
-            color: #8a8d91;
-        }
+        .footer { margin-top: 20px; font-size: 12px; color: #8a8d91; }
         @keyframes fadeIn {
             from { opacity: 0; transform: translateY(6px); }
             to { opacity: 1; transform: translateY(0); }
@@ -196,7 +174,7 @@
         {% endif %}
     </div>
 
-    <div class="footer">Yalnız ictimai (açıq) profillərdəki videolar üçün</div>
+    <div class="footer">Yalnız ictimai (açıq) profillərdəki videolar üçün · Giriş tələb oluna bilər</div>
 
     <script>
         async function pasteLink() {
