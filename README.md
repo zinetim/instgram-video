@@ -53,7 +53,9 @@ Cookies-i heç vaxt chat-ə, GitHub-a və ya screenshot-a qoymayın.
 [startup] cookies: 5 sətir, formatı səhv 0, sessionid var: True
 ```
 
-Start Command: `gunicorn app:app --bind 0.0.0.0:$PORT --timeout 240`
+Start Command: `gunicorn app:app --bind 0.0.0.0:$PORT --timeout 240 --workers 1 --threads 4`
+
+`--threads 4` sayəsində eyni anda bir neçə nəfər yükləyə bilir.
 
 ## 3. Lokal işlətmək (Render 401 verərsə)
 
@@ -75,6 +77,25 @@ Brauzerdə `http://127.0.0.1:5000` açın. Tətbiq layihə qovluğundakı `cooki
 | `formatı səhv` 0-dan böyükdür | Dəyərlər səhv kopyalanıb. Skripti yenidən işlədin. |
 | 503 `cookies hazır deyil` | Yuxarıdakı sətirlərdən biri var. Logda `[startup]` sətirlərinə baxın. |
 | 401 `Instagram bu cookies ilə girişi qəbul etmədi` | Sessiya bitib və ya Render IP-si bloklanıb. Dəyərləri yenidən kopyalayın, olmasa lokal işlədin. |
+
+## Hamı üçün açıq istifadə
+
+Linki hamıya paylaşmaq üçün bunları edin:
+
+1. **Şəxsi hesabınızı istifadə etməyin.** Instagram-da ayrıca, ehtiyat hesab açın və cookies-i yalnız o hesabdan alın. Çünki hər istifadəçinin sorğusu həmin hesab üzərindən gedir və hesab bloklana bilər.
+2. Ehtiyat hesaba **Incognito / InPrivate** pəncərəsində daxil olun, F12 ilə dəyərləri kopyalayın, `cookies_hazirla.html` ilə `IG_COOKIES_B64`-ü hazırlayın, sonra pəncərəni bağlayın.
+3. Render-də Start Command-ın `--threads 4` ilə olduğunu yoxlayın.
+4. Linki paylaşın.
+
+Tətbiqdə artıq var:
+- **Limit:** hər IP üçün 15 dəqiqədə 10 sorğu (`RATE_LIMIT`, `RATE_WINDOW` dəyişənləri ilə dəyişdirilə bilər).
+- **Fayllar serverdə saxlanılmır:** yükləmədən sonra müvəqqəti fayllar silinir.
+- **Yalnız Instagram linkləri** qəbul olunur.
+
+Məhdudiyyətlər:
+- Free plan 15 dəqiqə istifadə olunmasa yuxuya gedir, ilk sorğu bir dəqiqəyə qədər gecikə bilər.
+- Instagram Render serverinin IP-sini bloklaya bilər. Bu halda ya tətbiqi kompüterdə işlətmək, ya da ödənişli yükləmə API-si istifadə etmək lazım gələcək.
+- Heç bir pulsuz həll tam zəmanətli deyil. Instagram qaydaları dəyişdikcə tətbiq dayana bilər.
 
 ## Təhlükəsizlik
 

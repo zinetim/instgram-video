@@ -5,7 +5,10 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 import zipfile
+from collections import defaultdict, deque
 
 from flask import Flask, after_this_request, request, send_file
 
@@ -17,6 +20,30 @@ INSTAGRAM_URL = re.compile(
 )
 
 TIMEOUT_SEC = 240
+
+# Açıq istifadə üçün sadə limit: hər IP üçün RATE_WINDOW saniyə ərzində ən çox RATE_LIMIT sorğu
+RATE_LIMIT = 10
+RATE_WINDOW = 15 * 60
+_hits = defaultdict(deque)
+_hits_lock = threading.Lock()
+
+
+def client_ip():
+    # Render arxasında real IP X-Forwarded-For başlığındadır
+    fwd = request.headers.get("X-Forwarded-For", "")
+    return fwd.split(",")[0].strip() or (request.remote_addr or "unknown")
+
+
+def is_rate_limited(ip):
+    now = time.time()
+    with _hits_lock:
+        q = _hits[ip]
+        while q and now - q[0] > RATE_WINDOW:
+            q.popleft()
+        if len(q) >= RATE_LIMIT:
+            return True
+        q.append(now)
+        return False
 APP_DIR = os.path.dirname(os.path.abspath(__file__))
 
 
@@ -121,6 +148,7 @@ PAGE = """<!doctype html>
 <body>
 <div class="card">
   <h2>Instagram video və foto yüklə</h2>
+  <p style="font-size:13px;color:#666;margin-top:0">Yalnız öz məzmununuzu və ya icazə verilən məzmunu yükləyin. Limit: 15 dəqiqədə 10 link.</p>
   <form id="f">
     <input name="url" type="url" placeholder="https://www.instagram.com/reel/..." required>
     <button id="btn">Yüklə</button>
@@ -171,6 +199,9 @@ def download():
     url = request.form.get("url", "").strip()
     if not INSTAGRAM_URL.match(url):
         return "Yalnız instagram.com/p/, /reel/ və ya /tv/ linkləri qəbul olunur.", 400
+
+    if is_rate_limited(client_ip()):
+        return "Çox sorğu göndərmisiniz. 15 dəqiqə sonra yenidən cəhd edin.", 429
 
     if not COOKIES_OK:
         return (
