@@ -2,7 +2,7 @@ import os
 import re
 import tempfile
 import subprocess
-from urllib.parse import urlparse, parse_qs, unquote
+from urllib.parse import urlparse, parse_qs, unquote, quote
 from http.cookiejar import MozillaCookieJar
 import yt_dlp
 import requests
@@ -12,7 +12,6 @@ from flask import Flask, render_template, request, after_this_request, send_file
 app = Flask(__name__)
 
 FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
-
 IG_PATTERN = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
 
 
@@ -92,17 +91,11 @@ def resolve_share_url(url: str, cookie_file=None):
 
 
 def get_preview_info(url: str, cookie_file):
-    """Önizləmə üçün birbaşa video linki və şəkil qaytarır — audio ilə birlikdə."""
+    """Yalnız səsli video varsa birbaşa URL, əks halda serverdə birləşdirilmiş önizləmə linki qaytarır."""
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
         "skip_download": True,
-        "format": (
-            "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
-            "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-            "best[ext=mp4][acodec!=none]/"
-            "best"
-        ),
     }
     if cookie_file:
         ydl_opts["cookiefile"] = cookie_file
@@ -111,130 +104,41 @@ def get_preview_info(url: str, cookie_file):
             info = ydl.extract_info(url, download=False)
             if not info:
                 return None, None
-
             formats = info.get("formats") or []
             thumbnail = info.get("thumbnail")
 
-            # 1) Əvvəl birləşmiş (video+audio) H.264 mp4 axtar
-            combined = [
-                f for f in formats
-                if f.get("ext") == "mp4"
-                and f.get("url")
-                and str(f.get("vcodec", "")).startswith("avc1")
-                and f.get("acodec") not in (None, "none")
-            ]
-            if combined:
-                best = max(combined, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
-                return best["url"], thumbnail
-
-            # 2) Birləşmiş hər hansı mp4 (audio ilə)
-            combined_any = [
-                f for f in formats
-                if f.get("ext") == "mp4"
-                and f.get("url")
-                and f.get("acodec") not in (None, "none")
-            ]
-            if combined_any:
-                best = max(combined_any, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
-                return best["url"], thumbnail
-
-            # 3) Ən yaxşı video-only (audio ayrıca yüklənəcək, amma preview üçün uyğundur)
-            video_only = [
+            # Yalnız HƏM videosu, HƏM səsi olan birləşmiş formatı axtarırıq
+            muxed = [
                 f for f in formats
                 if f.get("ext") == "mp4"
                 and f.get("url")
                 and f.get("vcodec") not in (None, "none")
+                and f.get("acodec") not in (None, "none")
             ]
-            if video_only:
-                best = max(video_only, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
+            if muxed:
+                best = max(muxed, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
                 return best["url"], thumbnail
 
-            return info.get("url"), thumbnail
+            # Ayrı video + səs axınları varsa, önizləməni də /download?preview=1 ilə səsli veririk
+            if formats or info.get("url"):
+                return f"/download?url={quote(url)}&preview=1", thumbnail
+
+            return None, None
     except Exception:
         return None, None
 
 
-def probe_video(input_path: str):
-    """ffprobe ilə video/audio kodek məlumatını qaytarır."""
-    cmd = [
-        FFMPEG_PATH.replace("ffmpeg", "ffprobe"),
-        "-v", "error",
-        "-select_streams", "v:0",
-        "-show_entries", "stream=codec_name,width,height,r_frame_rate",
-        "-of", "default=noprint_wrappers=1",
-        input_path,
-    ]
-    try:
-        result = subprocess.run(cmd, capture_output=True, timeout=30)
-        out = result.stdout.decode(errors="ignore")
-        info = {}
-        for line in out.strip().splitlines():
-            if "=" in line:
-                k, v = line.split("=", 1)
-                info[k.strip()] = v.strip()
-        return info
-    except Exception:
-        return {}
-
-
-def has_audio(input_path: str) -> bool:
-    """Faylda audio axını olub-olmadığını yoxlayır."""
-    cmd = [
-        FFMPEG_PATH.replace("ffmpeg", "ffprobe"),
-        "-v", "error",
-        "-select_streams", "a",
-        "-show_entries", "stream=codec_name",
-        "-of", "default=noprint_wrappers=1",
-        input_path,
-    ]
-    try:
-        result = subprocess.run(cmd, capture_output=True, timeout=30)
-        return bool(result.stdout.strip())
-    except Exception:
-        return False
-
-
 def prepare_for_tiktok(input_path: str, output_path: str) -> bool:
     """
-    Ağıllı emal:
-    1. Əvvəlcə `-c copy` ilə remux (keyfiyyət itkisi YOXDUR, sürətli) + faststart.
-    2. Əgər video kodeki H.264 deyilsə (HEVC/VP9), YALNIZ o halda H.264-ə transkod et.
+    Videonu və səsi TikTok-un qəbul etdiyi H.264 (yuv420p) + AAC formatına çevirir.
     """
-    if not has_audio(input_path):
-        app.logger.error("Input file has NO audio stream: %s", input_path)
-        return False
-
-    info = probe_video(input_path)
-    vcodec = (info.get("codec_name") or "").lower()
-
-    # Addım 1: copy ilə remux + faststart (sürətli, keyfiyyət itkisi yoxdur)
-    cmd_copy = [
+    cmd = [
         FFMPEG_PATH, "-y",
         "-i", input_path,
-        "-c", "copy",
-        "-movflags", "+faststart",
-        output_path,
-    ]
-    try:
-        r = subprocess.run(cmd_copy, capture_output=True, timeout=120)
-        if r.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 0:
-            if vcodec in ("h264", "avc1", ""):
-                return True
-    except Exception:
-        pass
-
-    # Addım 2: Yalnız H.264 olmayan videolar üçün H.264-ə transkod
-    vf = (
-        "scale=1080:1920:force_original_aspect_ratio=decrease,"
-        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
-        "setsar=1,fps=30"
-    )
-    cmd_transcode = [
-        FFMPEG_PATH, "-y",
-        "-i", input_path,
-        "-vf", vf,
+        "-map", "0:v:0",
+        "-map", "0:a:0?",
         "-c:v", "libx264",
-        "-preset", "fast",
+        "-preset", "ultrafast",
         "-crf", "22",
         "-profile:v", "high",
         "-level", "4.1",
@@ -247,20 +151,13 @@ def prepare_for_tiktok(input_path: str, output_path: str) -> bool:
         output_path,
     ]
     try:
-        r = subprocess.run(cmd_transcode, capture_output=True, timeout=280)
+        r = subprocess.run(cmd, capture_output=True, timeout=180)
         if r.returncode != 0:
-            app.logger.error(
-                "FFmpeg transcode failed (rc=%s): %s",
-                r.returncode,
-                r.stderr.decode(errors="ignore")[:800],
-            )
+            app.logger.error("FFmpeg error: %s", r.stderr.decode(errors="ignore")[:800])
             return False
         return os.path.exists(output_path) and os.path.getsize(output_path) > 0
-    except subprocess.TimeoutExpired:
-        app.logger.error("FFmpeg transcode timeout")
-        return False
     except Exception as e:
-        app.logger.exception("FFmpeg transcode error: %s", e)
+        app.logger.exception("FFmpeg exception: %s", e)
         return False
 
 
@@ -305,44 +202,40 @@ def index():
 @app.route("/download")
 def download_video():
     ig_url = request.args.get("url", "").strip()
+    is_preview = request.args.get("preview") == "1"
     cookie_file = get_cookie_file()
     temp_dir = tempfile.mkdtemp(prefix="ig_dl_")
     output_template = os.path.join(temp_dir, "raw.%(ext)s")
     ready_out = os.path.join(temp_dir, "tiktok_ready.mp4")
 
+    def cleanup_dir():
+        try:
+            for f in os.listdir(temp_dir):
+                os.remove(os.path.join(temp_dir, f))
+            os.rmdir(temp_dir)
+        except Exception:
+            pass
+
     try:
         if "instagram.com/share" in ig_url or "/share/" in ig_url:
             resolved = resolve_share_url(ig_url, cookie_file)
             if not resolved:
+                cleanup_dir()
                 return "Paylaşma linki etibarsızdır.", 400
             ig_url = resolved
 
         if not ig_url or not is_instagram_url(ig_url):
+            cleanup_dir()
             return "Keçərsiz link.", 400
 
-        # ADDIM 1: yt-dlp ilə orijinal videonu endir — audio MƏCBURİ
+        # Həm video, həm səs axınını yüklə və FFmpeg ilə birləşdir
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
             "outtmpl": output_template,
             "ffmpeg_location": FFMPEG_PATH,
-            "format": (
-                "bestvideo[ext=mp4][vcodec^=avc1]+bestaudio[ext=m4a]/"
-                "bestvideo[ext=mp4]+bestaudio[ext=m4a]/"
-                "best[ext=mp4][acodec!=none]/"
-                "best"
-            ),
+            "format": "bestvideo+bestaudio/best",
             "merge_output_format": "mp4",
-            "postprocessor_args": {
-                "merger": [
-                    "-c:v", "copy",
-                    "-c:a", "aac",
-                    "-b:a", "192k",
-                    "-ar", "48000",
-                    "-ac", "2",
-                    "-movflags", "+faststart",
-                ]
-            },
         }
         if cookie_file:
             ydl_opts["cookiefile"] = cookie_file
@@ -350,44 +243,36 @@ def download_video():
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(ig_url, download=True)
             raw_file = ydl.prepare_filename(info)
-            if not raw_file.endswith(".mp4"):
+            if not os.path.exists(raw_file):
                 base, _ = os.path.splitext(raw_file)
-                if os.path.exists(base + ".mp4"):
-                    raw_file = base + ".mp4"
+                for ext in (".mp4", ".mkv", ".webm"):
+                    if os.path.exists(base + ext):
+                        raw_file = base + ext
+                        break
 
         if not os.path.exists(raw_file):
+            cleanup_dir()
             return "Video hazırlana bilmədi.", 502
 
-        # ADDIM 2: Ağıllı emal (copy remux və ya H.264 transkod) + audio yoxlaması
-        ok = prepare_for_tiktok(raw_file, ready_out)
-        if not ok:
-            return "Video TikTok formatına çevrilə bilmədi (audio yoxdur və ya emal uğursuz).", 502
+        if not prepare_for_tiktok(raw_file, ready_out):
+            cleanup_dir()
+            return "Video TikTok formatına çevrilə bilmədi.", 502
 
         @after_this_request
         def cleanup(response):
-            try:
-                for f in os.listdir(temp_dir):
-                    os.remove(os.path.join(temp_dir, f))
-                os.rmdir(temp_dir)
-            except Exception:
-                pass
+            cleanup_dir()
             return response
 
         return send_file(
             ready_out,
-            as_attachment=True,
-            download_name="tiktok_video.mp4",
+            as_attachment=not is_preview,
+            download_name="instagram_video.mp4",
             mimetype="video/mp4",
         )
 
     except Exception:
         app.logger.exception("Download error")
-        try:
-            for f in os.listdir(temp_dir):
-                os.remove(os.path.join(temp_dir, f))
-            os.rmdir(temp_dir)
-        except Exception:
-            pass
+        cleanup_dir()
         return "Fayl endirilərkən xəta baş verdi.", 502
     finally:
         if cookie_file and os.path.exists(cookie_file):
