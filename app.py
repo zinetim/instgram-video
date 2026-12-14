@@ -250,11 +250,8 @@ def get_preview_info(url: str, cookie_file):
 
 # ---------- FFmpeg emalı ----------
 
-def probe_video_codec(input_path: str) -> str:
-    """
-    imageio-ffmpeg-də ffprobe yoxdur, ona görə ffmpeg-in stderr çıxışını oxuyuruq.
-    Nümunə: 'Stream #0:0(und): Video: h264 (High) ...' -> 'h264'
-    """
+def probe_streams(input_path: str):
+    """ffmpeg-in stderr çıxışından video kodekini və audio olub-olmadığını oxuyur."""
     try:
         r = subprocess.run(
             [FFMPEG_PATH, "-hide_banner", "-i", input_path],
@@ -262,38 +259,32 @@ def probe_video_codec(input_path: str) -> str:
             timeout=30,
         )
     except Exception:
-        return ""
+        return "", True
     text = r.stderr.decode(errors="ignore")
-    match = re.search(r"Stream #\S+.*?Video:\s*([A-Za-z0-9_]+)", text)
-    return match.group(1).lower() if match else ""
+    video = re.search(r"Stream #\S+.*?Video:\s*([A-Za-z0-9_]+)", text)
+    has_audio = bool(re.search(r"Stream #\S+.*?Audio:", text))
+    return (video.group(1).lower() if video else ""), has_audio
 
 
-def remux_copy(input_path: str, output_path: str) -> bool:
-    """Keyfiyyət itkisi olmadan konteyneri dəyişir (H.264 videolar üçün)."""
-    cmd = [
-        FFMPEG_PATH, "-y",
-        "-i", input_path,
-        "-c", "copy",
-        "-movflags", "+faststart",
-        output_path,
-    ]
-    try:
-        r = subprocess.run(cmd, capture_output=True, timeout=120)
-    except subprocess.TimeoutExpired:
-        return False
-    return r.returncode == 0 and os.path.exists(output_path) and os.path.getsize(output_path) > 0
-
-
-def transcode_to_h264(input_path: str, output_path: str) -> bool:
-    """H.264 olmayan və ya remux uğursuz olan videolar üçün 1080x1920 H.264 transkod."""
+def transcode_to_h264(input_path: str, output_path: str, has_audio: bool = True) -> bool:
+    """
+    TikTok üçün standart format: H.264 High, yuv420p, sabit 30 kadr/san,
+    AAC stereo 48 kHz, 1080x1920 (9:16). Səssiz videoya səssiz audio əlavə olunur.
+    """
     vf = (
         "scale=1080:1920:force_original_aspect_ratio=decrease,"
         "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
         "setsar=1,fps=30"
     )
-    cmd = [
-        FFMPEG_PATH, "-y",
-        "-i", input_path,
+    cmd = [FFMPEG_PATH, "-y", "-i", input_path]
+    if has_audio:
+        cmd += ["-map", "0:v:0", "-map", "0:a:0"]
+    else:
+        cmd += [
+            "-f", "lavfi", "-i", "anullsrc=r=48000:cl=stereo",
+            "-map", "0:v:0", "-map", "1:a:0", "-shortest",
+        ]
+    cmd += [
         "-vf", vf,
         "-c:v", "libx264",
         "-preset", "fast",
@@ -321,11 +312,13 @@ def transcode_to_h264(input_path: str, output_path: str) -> bool:
 
 
 def prepare_for_tiktok(input_path: str, output_path: str) -> bool:
-    """H.264 isə yalnız remux (sürətli, keyfiyyət itkisiz); deyilsə transkod."""
-    codec = probe_video_codec(input_path)
-    if codec in ("h264", "avc1") and remux_copy(input_path, output_path):
-        return True
-    return transcode_to_h264(input_path, output_path)
+    """
+    Həmişə yenidən kodlaşdırırıq. Instagram-ın orijinal parametrləri (dəyişkən kadr sürəti,
+    audio ayarları və s.) qalereyada oynasa da TikTok tərəfindən rədd oluna bilir.
+    """
+    codec, has_audio = probe_streams(input_path)
+    app.logger.info("Source video codec=%s audio=%s", codec or "?", has_audio)
+    return transcode_to_h264(input_path, output_path, has_audio=has_audio)
 
 
 # ---------- Yükləmə prosesi ----------
