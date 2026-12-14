@@ -1,9 +1,11 @@
 import os
-import tempfile
+import requests
 from flask import Flask, render_template, request
-import yt_dlp
 
 app = Flask(__name__)
+
+RAPIDAPI_KEY = os.environ.get("RAPIDAPI_KEY")
+RAPIDAPI_HOST = os.environ.get("RAPIDAPI_HOST")
 
 @app.route("/", methods=["GET", "POST"])
 def index():
@@ -17,35 +19,26 @@ def index():
             error = "Zəhmət olmasa düzgün Instagram linki daxil edin."
             return render_template("index.html", error=error)
 
-        cookie_path = None
-        ig_cookies = os.environ.get("IG_COOKIES")
-        if ig_cookies:
-            fd, cookie_path = tempfile.mkstemp(suffix=".txt")
-            with os.fdopen(fd, "w", encoding="utf-8") as f:
-                f.write(ig_cookies)
-
-        ydl_opts = {
-            "format": "best[ext=mp4]/best",
-            "quiet": True,
-            "no_warnings": True,
-            "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
-        }
-
-        if cookie_path:
-            ydl_opts["cookiefile"] = cookie_path
-
         try:
-            with yt_dlp.YoutubeDL(ydl_opts) as ydl:
-                # download=False edirik ki, serveri yormadan birbaşa linki götürsün
-                info = ydl.extract_info(url, download=False)
-                video_url = info.get("url")
-                thumbnail = info.get("thumbnail")
+            api_url = f"https://{RAPIDAPI_HOST}/index"  # Seçdiyiniz API-nin URL yolu
+            headers = {
+                "x-rapidapi-key": RAPIDAPI_KEY,
+                "x-rapidapi-host": RAPIDAPI_HOST
+            }
+            querystring = {"url": url}
+
+            response = requests.get(api_url, headers=headers, params=querystring, timeout=15)
+            data = response.json()
+
+            # API-dən gələn cavaba uyğun video linkini götürürük
+            video_url = data.get("media") or data.get("video_url") or (data.get("data", [{}])[0].get("url"))
+            thumbnail = data.get("thumbnail")
+
+            if not video_url:
+                error = "Video tapılmadı. Hesab gizli ola bilər."
 
         except Exception:
-            error = "Video tapılmadı. Hesab gizli ola bilər və ya link düzgün deyil."
-        finally:
-            if cookie_path and os.path.exists(cookie_path):
-                os.remove(cookie_path)
+            error = "Xəta baş verdi. Zəhmət olmasa bir az sonra yenidən yoxlayın."
 
     return render_template("index.html", error=error, video_url=video_url, thumbnail=thumbnail)
 
