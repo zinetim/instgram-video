@@ -197,13 +197,11 @@ def download_video():
         if not ig_url or not is_instagram_url(ig_url):
             return "Keçərsiz link.", 400
 
-        # Orijinal videonu endir — heç bir transkodlaşdırma yoxdur
-        # Ən yaxşı keyfiyyətli tək fayl (video+audio birlikdə) seçilir
+        # Orijinal videonu endir — heç bir transkodlaşdırma, heç bir emal yoxdur
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
             "outtmpl": output_template,
-            "ffmpeg_location": FFMPEG_PATH,
             "format": "best[ext=mp4]/best",
         }
         if cookie_file:
