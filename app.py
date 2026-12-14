@@ -2,11 +2,12 @@ import os
 import re
 import tempfile
 import yt_dlp
+import requests
 from flask import Flask, render_template, request, Response, stream_with_context
 
 app = Flask(__name__)
 
-# Instagram video linklərini tanımaq üçün regex
+# Standart Instagram video link formatı
 IG_PATTERN = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
 
 
@@ -14,12 +15,29 @@ def is_instagram_url(url: str) -> bool:
     return "instagram.com" in url and bool(IG_PATTERN.search(url))
 
 
+def resolve_share_url(url: str) -> str | None:
+    """
+    Instagram /share/ qısa linkini yönləndirməni izləyərək standart /reel/ və ya /p/ linkinə çevirir.
+    """
+    try:
+        resp = requests.get(
+            url,
+            headers={
+                "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+            },
+            allow_redirects=True,
+            timeout=10,
+        )
+        final_url = resp.url
+        # Yönləndirmə hələ də /share/ daxil edirsə, uğursuz hesab edilir
+        if "/share/" in final_url:
+            return None
+        return final_url
+    except Exception:
+        return None
+
+
 def get_cookie_file() -> str | None:
-    """
-    Render Environment-də IG_COOKIES adlı mühit dəyişəni varsa,
-    onu müvəqqəti cookie faylına yazır və yolunu qaytarır.
-    Format: Netscape cookie formatı (brauzerdən export edilmiş cookies.txt).
-    """
     cookie_content = os.environ.get("IG_COOKIES", "").strip()
     if not cookie_content:
         return None
@@ -31,15 +49,11 @@ def get_cookie_file() -> str | None:
 
 
 def download_video_direct(url: str, cookie_file: str | None) -> tuple[str | None, str | None]:
-    """
-    yt-dlp ilə birbaşa video URL-i və thumbnail URL-i çıxarır.
-    Fayl diskə yazılmır, yalnız metadata çıxarılır.
-    """
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
-        "skip_download": True,          # Yalnız məlumat çıxar, faylı yükləmə
-        "format": "best[ext=mp4]/best", # Ən yaxşı mp4 və ya ən yaxşı mövcud
+        "skip_download": True,
+        "format": "best[ext=mp4]/best",
     }
     if cookie_file:
         ydl_opts["cookiefile"] = cookie_file
@@ -50,19 +64,15 @@ def download_video_direct(url: str, cookie_file: str | None) -> tuple[str | None
             if not info:
                 return None, None
 
-            # Ən yaxşı formatı seç
             formats = info.get("formats") or []
             video_url = None
             thumbnail = info.get("thumbnail")
 
-            # Əvvəlcə mp4 formatlı ən yaxşı keyfiyyəti axtar
             mp4_formats = [f for f in formats if f.get("ext") == "mp4" and f.get("url")]
             if mp4_formats:
-                # Ən yüksək bitrate/quality olanı seç
                 best = max(mp4_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
                 video_url = best["url"]
             else:
-                # mp4 yoxdursa, ən yaxşı birbaşa URL-i götür
                 for f in formats:
                     if f.get("url"):
                         video_url = f["url"]
@@ -83,21 +93,33 @@ def index():
     if request.method == "POST":
         submitted_url = request.form.get("url", "").strip()
 
-        if not submitted_url or not is_instagram_url(submitted_url):
-            error = "Zəhmət olmasa etibarlı Instagram Reels və ya Post linki daxil edin."
-        else:
-            cookie_file = get_cookie_file()
-            try:
-                video_url, thumbnail = download_video_direct(submitted_url, cookie_file)
-            finally:
-                if cookie_file and os.path.exists(cookie_file):
-                    os.remove(cookie_file)
-
-            if not video_url:
+        # Əvvəlcə /share/ linkini həll et
+        if "/share/" in submitted_url:
+            resolved = resolve_share_url(submitted_url)
+            if not resolved:
                 error = (
-                    "Video tapılmadı. Bu, adətən Instagram-ın giriş tələb etməsi ilə əlaqədardır. "
-                    "Zəhmət olmasa sayt administratorindən IG_COOKIES konfiqurasiyasını yoxlamasını xahiş edin."
+                    "Paylaşma linki etibarsızdır və ya vaxtı keçib. "
+                    "Zəhmət olmasa Instagram-da videonu açıb linki yenidən kopyalayın."
                 )
+            else:
+                submitted_url = resolved
+
+        if not error:
+            if not submitted_url or not is_instagram_url(submitted_url):
+                error = "Zəhmət olmasa etibarlı Instagram Reels və ya Post linki daxil edin."
+            else:
+                cookie_file = get_cookie_file()
+                try:
+                    video_url, thumbnail = download_video_direct(submitted_url, cookie_file)
+                finally:
+                    if cookie_file and os.path.exists(cookie_file):
+                        os.remove(cookie_file)
+
+                if not video_url:
+                    error = (
+                        "Video tapılmadı. Bu, adətən Instagram-ın giriş tələb etməsi ilə əlaqədardır. "
+                        "Zəhmət olmasa sayt administratorindən IG_COOKIES konfiqurasiyasını yoxlamasını xahiş edin."
+                    )
 
     return render_template(
         "index.html",
@@ -111,12 +133,19 @@ def index():
 @app.route("/download")
 def download_video():
     ig_url = request.args.get("url", "").strip()
+
+    # /share/ linkini də dəstəklə
+    if "/share/" in ig_url:
+        resolved = resolve_share_url(ig_url)
+        if not resolved:
+            return "Paylaşma linki etibarsızdır.", 400
+        ig_url = resolved
+
     if not ig_url or not is_instagram_url(ig_url):
         return "Keçərsiz link.", 400
 
     cookie_file = get_cookie_file()
     try:
-        # Hər dəfə yenidən çıxar, CDN linkinin ən son olmasını təmin et
         video_url, _ = download_video_direct(ig_url, cookie_file)
     finally:
         if cookie_file and os.path.exists(cookie_file):
@@ -130,7 +159,7 @@ def download_video():
             video_url,
             headers={
                 "User-Agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36",
-                "Referer": "https://www.instagram.com/",  # Əlavə Referer
+                "Referer": "https://www.instagram.com/",
             },
             stream=True,
             timeout=30,
