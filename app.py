@@ -14,17 +14,29 @@ def index():
             error = "Zəhmət olmasa düzgün Instagram linki daxil edin."
             return render_template("index.html", error=error)
 
+        temp_dir = tempfile.mkdtemp()
+        output_path = os.path.join(temp_dir, "video.%(ext)s")
+        cookie_path = None
+
+        # Render Environment dəyişənindən cookie məlumatını yoxlayırıq
+        ig_cookies = os.environ.get("IG_COOKIES")
+        if ig_cookies:
+            cookie_path = os.path.join(temp_dir, "cookies.txt")
+            with open(cookie_path, "w", encoding="utf-8") as f:
+                f.write(ig_cookies)
+
+        ydl_opts = {
+            "format": "best[ext=mp4]/best",
+            "outtmpl": output_path,
+            "quiet": True,
+            "no_warnings": True,
+            "user_agent": "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36",
+        }
+
+        if cookie_path:
+            ydl_opts["cookiefile"] = cookie_path
+
         try:
-            temp_dir = tempfile.mkdtemp()
-            output_path = os.path.join(temp_dir, "video.%(ext)s")
-
-            ydl_opts = {
-                "format": "best[ext=mp4]/best",
-                "outtmpl": output_path,
-                "quiet": True,
-                "no_warnings": True,
-            }
-
             with yt_dlp.YoutubeDL(ydl_opts) as ydl:
                 info = ydl.extract_info(url, download=True)
                 filename = ydl.prepare_filename(info)
@@ -34,6 +46,8 @@ def index():
                 try:
                     if os.path.exists(filename):
                         os.remove(filename)
+                    if cookie_path and os.path.exists(cookie_path):
+                        os.remove(cookie_path)
                     os.rmdir(temp_dir)
                 except Exception:
                     pass
@@ -46,7 +60,7 @@ def index():
             )
 
         except Exception as e:
-            error = f"Video yüklənə bilmədi. Hesab gizli ola bilər və ya link səhvdir. ({str(e)})"
+            error = f"Video yüklənə bilmədi. ({str(e)})"
 
     return render_template("index.html", error=error)
 
