@@ -1,7 +1,6 @@
 import os
 import re
 import tempfile
-import subprocess
 from urllib.parse import urlparse, parse_qs, unquote
 from http.cookiejar import MozillaCookieJar
 import yt_dlp
@@ -11,7 +10,6 @@ from flask import Flask, render_template, request, after_this_request, send_file
 
 app = Flask(__name__)
 
-# FFmpeg yolunu avtomatik təyin edirik
 FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
 
 IG_PATTERN = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
@@ -100,7 +98,7 @@ def resolve_share_url(url: str, cookie_file=None):
 
 
 def get_preview_info(url: str, cookie_file):
-    """Önizləmə üçün H.264 uyğun birbaşa video linki və şəkil qaytarır."""
+    """Önizləmə üçün birbaşa video linki və şəkil qaytarır."""
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -119,7 +117,6 @@ def get_preview_info(url: str, cookie_file):
             formats = info.get("formats") or []
             thumbnail = info.get("thumbnail")
 
-            # H.264 (avc1) + səsli mp4
             avc_formats = [
                 f for f in formats
                 if f.get("ext") == "mp4"
@@ -131,7 +128,6 @@ def get_preview_info(url: str, cookie_file):
                 best = max(avc_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
                 return best["url"], thumbnail
 
-            # İstənilən mp4
             mp4_formats = [f for f in formats if f.get("ext") == "mp4" and f.get("url")]
             if mp4_formats:
                 best = max(mp4_formats, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
@@ -140,54 +136,6 @@ def get_preview_info(url: str, cookie_file):
             return info.get("url"), thumbnail
     except Exception:
         return None, None
-
-
-def transcode_for_tiktok(input_path: str, output_path: str) -> bool:
-    """
-    TikTok üçün məcburi yenidən kodlaşdırma:
-    - Video: H.264 (libx264), yuv420p, 1080x1920 (9:16, pad ilə), 30 fps
-    - Audio: AAC, 192 kbps, 48 kHz, stereo
-    - Faststart (moov atom əvvəldə)
-    """
-    vf = (
-        "scale=1080:1920:force_original_aspect_ratio=decrease,"
-        "pad=1080:1920:(ow-iw)/2:(oh-ih)/2:black,"
-        "setsar=1,fps=30"
-    )
-    cmd = [
-        FFMPEG_PATH,
-        "-y",
-        "-i", input_path,
-        "-vf", vf,
-        "-c:v", "libx264",
-        "-preset", "medium",
-        "-crf", "22",
-        "-profile:v", "high",
-        "-level", "4.1",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-ar", "48000",
-        "-ac", "2",
-        "-movflags", "+faststart",
-        output_path,
-    ]
-    try:
-        result = subprocess.run(cmd, capture_output=True, timeout=280)
-        if result.returncode != 0:
-            app.logger.error(
-                "FFmpeg transcode failed (rc=%s): %s",
-                result.returncode,
-                result.stderr.decode(errors="ignore")[:800],
-            )
-            return False
-        return os.path.exists(output_path) and os.path.getsize(output_path) > 0
-    except subprocess.TimeoutExpired:
-        app.logger.error("FFmpeg transcode timeout")
-        return False
-    except Exception as e:
-        app.logger.exception("FFmpeg transcode error: %s", e)
-        return False
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -237,8 +185,7 @@ def download_video():
     ig_url = request.args.get("url", "").strip()
     cookie_file = get_cookie_file()
     temp_dir = tempfile.mkdtemp(prefix="ig_dl_")
-    output_template = os.path.join(temp_dir, "raw.%(ext)s")
-    transcode_out = os.path.join(temp_dir, "tiktok_ready.mp4")
+    output_template = os.path.join(temp_dir, "original.%(ext)s")
 
     try:
         if "instagram.com/share" in ig_url or "/share/" in ig_url:
@@ -250,33 +197,31 @@ def download_video():
         if not ig_url or not is_instagram_url(ig_url):
             return "Keçərsiz link.", 400
 
-        # ADDIM 1: yt-dlp ilə orijinal videonu endir
+        # Orijinal videonu endir — heç bir transkodlaşdırma yoxdur
+        # Ən yaxşı keyfiyyətli tək fayl (video+audio birlikdə) seçilir
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
             "outtmpl": output_template,
             "ffmpeg_location": FFMPEG_PATH,
-            "format": "bestvideo[ext=mp4]+bestaudio[ext=m4a]/best[ext=mp4]/best",
-            "merge_output_format": "mp4",
+            "format": "best[ext=mp4]/best",
         }
         if cookie_file:
             ydl_opts["cookiefile"] = cookie_file
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(ig_url, download=True)
-            raw_file = ydl.prepare_filename(info)
-            if not raw_file.endswith(".mp4"):
-                base, _ = os.path.splitext(raw_file)
-                if os.path.exists(base + ".mp4"):
-                    raw_file = base + ".mp4"
+            final_file = ydl.prepare_filename(info)
+            if not os.path.exists(final_file):
+                base, _ = os.path.splitext(final_file)
+                for ext in (".mp4", ".mov", ".webm", ".mkv"):
+                    candidate = base + ext
+                    if os.path.exists(candidate):
+                        final_file = candidate
+                        break
 
-        if not os.path.exists(raw_file):
+        if not os.path.exists(final_file):
             return "Video hazırlana bilmədi.", 502
-
-        # ADDIM 2: TikTok üçün məcburi transkodlaşdırma
-        ok = transcode_for_tiktok(raw_file, transcode_out)
-        if not ok:
-            return "Video TikTok formatına çevrilə bilmədi.", 502
 
         @after_this_request
         def cleanup(response):
@@ -288,11 +233,12 @@ def download_video():
                 pass
             return response
 
+        ext = os.path.splitext(final_file)[1].lstrip(".") or "mp4"
         return send_file(
-            transcode_out,
+            final_file,
             as_attachment=True,
-            download_name="tiktok_video.mp4",
-            mimetype="video/mp4",
+            download_name=f"instagram_original.{ext}",
+            mimetype="video/mp4" if ext == "mp4" else "application/octet-stream",
         )
 
     except Exception:
