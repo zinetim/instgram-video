@@ -18,6 +18,10 @@ ig-downloader/
 
 ## 1. Cookies hazırlamaq (Windows)
 
+**Terminal istəmirsinizsə:** `cookies_hazirla.html` faylını brauzerdə açın (ikiklik basın). Dəyərləri xanalara yapışdırın, **Yoxla və hazırla** basın, sonra **Kopyala** basın. Səhifə yalnız öz kompüterinizdə işləyir və heç bir yerə məlumat göndərmir.
+
+Aşağıdakı PowerShell üsulu eyni işi terminal ilə edir.
+
 1. Chrome və ya Edge-də instagram.com açın və hesaba daxil olun (feed görünməlidir).
 2. **F12 → Application → Cookies → https://www.instagram.com** bölməsinə keçin.
 3. Cədvəldə bu adları tapın və **Value** sütunundan dəyəri kopyalayın:
