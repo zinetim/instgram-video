@@ -7,49 +7,56 @@ Carousel postlarda bütün fayllar ZIP olaraq göndərilir.
 
 ```
 ig-downloader/
-├── app.py                  # Flask tətbiqi
-├── requirements.txt        # flask, gunicorn, gallery-dl
-├── render.yaml             # Render Blueprint (yalnız Blueprint ilə yaradanda işləyir)
-├── make_cookies_b64.ps1    # cookies.txt-i yoxlayır və base64 yaradır (Windows)
-├── .gitignore              # cookies.txt və s. GitHub-a getmir
+├── app.py                        # Flask tətbiqi
+├── requirements.txt              # flask, gunicorn, gallery-dl
+├── render.yaml                   # Render Blueprint (yalnız Blueprint ilə yaradanda işləyir)
+├── make_cookies_from_values.ps1  # Tövsiyə olunan: DevTools dəyərlərindən cookies yaradır (Windows)
+├── make_cookies_b64.ps1          # Hazır cookies.txt faylını yoxlayır (Windows)
+├── .gitignore                    # cookies.txt GitHub-a getmir
 └── README.md
 ```
 
 ## 1. Cookies hazırlamaq (Windows)
 
-1. Chrome və ya Edge-də Instagram-a daxil olun. Feed-iniz görünməlidir.
-2. **"Get cookies.txt LOCALLY"** extension ilə instagram.com üçün **Export** edin və faylı yükləyin (kopyalamayın).
-3. Həmin brauzerdə Instagram-dan çıxmayın.
+1. Chrome və ya Edge-də instagram.com açın və hesaba daxil olun (feed görünməlidir).
+2. **F12 → Application → Cookies → https://www.instagram.com** bölməsinə keçin.
+3. Cədvəldə bu adları tapın və **Value** sütunundan dəyəri kopyalayın:
+   - `sessionid` (mütləq)
+   - `csrftoken` (mütləq)
+   - `ds_user_id` (mütləq)
+   - `mid`, `ig_did` (varsa, tövsiyə olunur)
 4. Layihə qovluğunda PowerShell açın:
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File .\make_cookies_b64.ps1 -Path "C:\Users\SİZİN_ADINIZ\Downloads\cookies.txt"
+powershell -ExecutionPolicy Bypass -File .\make_cookies_from_values.ps1
 ```
 
-Skript faylı yoxlayır. Hamısı düzgündürsə, base64 mətni clipboard-a kopyalanır. Səhv varsa, Render-ə heç nə göndərilmir və səbəb göstərilir.
+5. Skript soruşduqda dəyərləri yapışdırın. Hamısı düzgündürsə, `cookies.txt` yaradılır və base64 mətni clipboard-a kopyalanır.
+
+Cookies-i heç vaxt chat-ə, GitHub-a və ya screenshot-a qoymayın.
 
 ## 2. Render-də quraşdırmaq
 
-1. Servisi açın → **Environment → Environment Variables → Add Environment Variable**.
+1. Servis → **Environment → Environment Variables → Add Environment Variable**
    - **Key:** `IG_COOKIES_B64`
    - **Value:** clipboard-dakı mətn (Ctrl+V)
 2. **Save Changes**. Render yenidən deploy edəcək.
-3. Logda bu sətirləri görməlisiniz:
+3. Köhnə Secret File və `IG_COOKIES_FILE` varsa, silin. `IG_COOKIES_B64` onlardan üstündür.
+4. Logda bu sətirləri görməlisiniz:
 
 ```
 [startup] cookies mənbəyi: IG_COOKIES_B64
-[startup] cookies: N sətir, formatı səhv 0, sessionid var: True
+[startup] cookies: 5 sətir, formatı səhv 0, sessionid var: True
 ```
 
 Start Command: `gunicorn app:app --bind 0.0.0.0:$PORT --timeout 240`
 
 ## 3. Lokal işlətmək (Render 401 verərsə)
 
-Instagram bəzən Render-in serverini bloklayır. Bu halda kodu öz kompüterinizdə işlədin:
+Instagram bəzən Render-in serverini bloklayır. Cookies düzgündürsə (logda `formatı səhv 0`, `sessionid var: True`), bu halda kodu öz kompüterinizdə işlədin:
 
 ```powershell
 pip install -r requirements.txt
-copy "C:\Users\SİZİN_ADINIZ\Downloads\cookies.txt" .\cookies.txt
 python app.py
 ```
 
@@ -57,15 +64,16 @@ Brauzerdə `http://127.0.0.1:5000` açın. Tətbiq layihə qovluğundakı `cooki
 
 ## Problemlər
 
-| Mesaj | Səbəb və həll |
+| Log və ya mesaj | Səbəb və həll |
 |---|---|
-| `cookies mənbəyi tapılmadı` | `IG_COOKIES_B64` təyin olunmayıb. 1-ci bölməni təkrarlayın. |
-| `sessionid var: False` | Cookies-də Instagram sessiyası yoxdur. Daxil olub yenidən export edin. |
-| `formatı səhv` 0-dan böyükdür | Fayl səhv export olunub. Yenidən export edin və skripti işlədin. |
-| 401 `Instagram bu cookies ilə girişi qəbul etmədi` | Sessiya bitib və ya Render IP-si bloklanıb. Yenidən export edin, olmasa lokal işlədin. |
+| `cookies mənbəyi: /etc/secrets/cookies.txt` | `IG_COOKIES_B64` Render-də təyin olunmayıb. 2-ci bölməni təkrarlayın. |
+| `sessionid var: False` | Cookies-də Instagram sessiyası yoxdur. Daxil olub dəyərləri yenidən kopyalayın. |
+| `formatı səhv` 0-dan böyükdür | Dəyərlər səhv kopyalanıb. Skripti yenidən işlədin. |
+| 503 `cookies hazır deyil` | Yuxarıdakı sətirlərdən biri var. Logda `[startup]` sətirlərinə baxın. |
+| 401 `Instagram bu cookies ilə girişi qəbul etmədi` | Sessiya bitib və ya Render IP-si bloklanıb. Dəyərləri yenidən kopyalayın, olmasa lokal işlədin. |
 
 ## Təhlükəsizlik
 
 - `cookies.txt` və `IG_COOKIES_B64` dəyəri hesaba giriş açarıdır. Heç vaxt GitHub-a, chat-ə və ya screenshot-a qoymayın.
-- Yanlış paylaşdınızsa, həmin Instagram hesabından çıxın, şifrəni dəyişin və yenidən export edin.
+- Yanlış paylaşdınızsa, həmin Instagram hesabından çıxın, şifrəni dəyişin və yenidən daxil olub dəyərləri alın.
 - Yalnız öz məzmununuzu və ya şəxsi istifadə üçün məzmunu yükləyin.
