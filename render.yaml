@@ -1,0 +1,12 @@
+services:
+  - type: web
+    name: ig-downloader
+    runtime: python
+    plan: free
+    buildCommand: pip install -r requirements.txt
+    startCommand: gunicorn app:app --bind 0.0.0.0:$PORT --timeout 240 --workers 1 --threads 4
+    envVars:
+      - key: PYTHON_VERSION
+        value: 3.12.8
+      - key: IG_COOKIES_FILE
+        value: /etc/secrets/cookies.txt

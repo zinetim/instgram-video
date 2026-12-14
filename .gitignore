@@ -1,0 +1,18 @@
+# Python
+__pycache__/
+*.pyc
+.venv/
+venv/
+
+# Secrets - heç vaxt commit etməyin
+cookies.txt
+*.env
+.env
+
+# Yüklənmiş fayllar
+downloads/
+*.mp4
+*.jpg
+*.jpeg
+*.png
+*.zip
