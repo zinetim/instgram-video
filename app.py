@@ -2,6 +2,7 @@ import os
 import re
 import shutil
 import tempfile
+import subprocess
 from urllib.parse import urlparse, parse_qs, unquote, quote
 from http.cookiejar import MozillaCookieJar
 import yt_dlp
@@ -108,6 +109,97 @@ def get_ffmpeg_dir(temp_dir: str) -> str:
     return temp_dir
 
 
+def probe_media(file_path: str) -> dict:
+    info = {
+        "has_video": False,
+        "has_audio": False,
+        "vcodec": "",
+        "pix_fmt": "",
+        "acodec": "",
+    }
+    try:
+        r = subprocess.run(
+            [FFMPEG_PATH, "-i", file_path],
+            capture_output=True,
+            text=True,
+            errors="ignore",
+            timeout=15,
+        )
+        stderr = r.stderr or ""
+        v_match = re.search(r"Stream #.*?: Video:\s*([a-zA-Z0-9_]+).*?,\s*(yuv[a-zA-Z0-9_]+)", stderr)
+        if not v_match:
+            v_simple = re.search(r"Stream #.*?: Video:\s*([a-zA-Z0-9_]+)", stderr)
+            if v_simple:
+                info["has_video"] = True
+                info["vcodec"] = v_simple.group(1).lower()
+        else:
+            info["has_video"] = True
+            info["vcodec"] = v_match.group(1).lower()
+            info["pix_fmt"] = v_match.group(2).lower()
+
+        a_match = re.search(r"Stream #.*?: Audio:\s*([a-zA-Z0-9_]+)", stderr)
+        if a_match:
+            info["has_audio"] = True
+            info["acodec"] = a_match.group(1).lower()
+    except Exception as e:
+        app.logger.warning("Probe error: %s", e)
+    return info
+
+
+def ensure_compatible_mp4(input_path: str, output_path: str) -> bool:
+    """
+    H.264 (yuv420p) + AAC olduqda birbaşa kopyalayır (sıfır keyfiyyət itkisi).
+    AV1/VP9/HEVC və ya 10-bit olarsa, bütün telefon və sosial şəbəkələrin açması üçün
+    standart H.264 (yuv420p) + AAC MP4 formatına çevirir.
+    """
+    info = probe_media(input_path)
+    if not info["has_video"]:
+        return False
+
+    is_standard_h264 = (
+        info["vcodec"] in ("h264", "avc1")
+        and (not info["pix_fmt"] or info["pix_fmt"].startswith("yuv420p"))
+        and "10le" not in info["pix_fmt"]
+    )
+    is_standard_aac = info["acodec"] in ("aac", "mp3")
+
+    video_args = ["-c:v", "copy"] if is_standard_h264 else [
+        "-c:v", "libx264",
+        "-preset", "fast",
+        "-crf", "18",
+        "-profile:v", "high",
+        "-level", "4.1",
+        "-pix_fmt", "yuv420p",
+    ]
+
+    if info["has_audio"]:
+        audio_args = ["-c:a", "copy"] if is_standard_aac else [
+            "-c:a", "aac", "-b:a", "192k", "-ar", "48000", "-ac", "2"
+        ]
+    else:
+        audio_args = []
+
+    cmd = [
+        FFMPEG_PATH, "-y",
+        "-i", input_path,
+        "-map", "0:v:0",
+        *(["-map", "0:a:0"] if info["has_audio"] else []),
+        *video_args,
+        *audio_args,
+        "-movflags", "+faststart",
+        output_path,
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=180)
+        if r.returncode != 0:
+            app.logger.error("FFmpeg error: %s", r.stderr.decode(errors="ignore")[:800])
+            return False
+        return os.path.exists(output_path) and os.path.getsize(output_path) > 0
+    except Exception as e:
+        app.logger.exception("FFmpeg exception: %s", e)
+        return False
+
+
 def get_preview_info(url: str, cookie_file):
     ydl_opts = {
         "quiet": True,
@@ -173,7 +265,8 @@ def download_video():
     is_preview = request.args.get("preview") == "1"
     cookie_file = get_cookie_file()
     temp_dir = tempfile.mkdtemp(prefix="ig_dl_")
-    output_template = os.path.join(temp_dir, "video.%(ext)s")
+    output_template = os.path.join(temp_dir, "raw.%(ext)s")
+    final_out = os.path.join(temp_dir, "instagram_video.mp4")
 
     def cleanup_dir():
         try:
@@ -200,7 +293,7 @@ def download_video():
             "no_warnings": True,
             "outtmpl": output_template,
             "ffmpeg_location": get_ffmpeg_dir(temp_dir),
-            "format": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b",
+            "format": "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
             "merge_output_format": "mp4",
             "retries": 3,
             "fragment_retries": 3,
@@ -210,17 +303,21 @@ def download_video():
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(ig_url, download=True)
-            video_file = ydl.prepare_filename(info)
-            if not os.path.exists(video_file):
-                base, _ = os.path.splitext(video_file)
+            raw_file = ydl.prepare_filename(info)
+            if not os.path.exists(raw_file):
+                base, _ = os.path.splitext(raw_file)
                 for ext in (".mp4", ".mkv", ".webm"):
                     if os.path.exists(base + ext):
-                        video_file = base + ext
+                        raw_file = base + ext
                         break
 
-        if not os.path.exists(video_file):
+        if not os.path.exists(raw_file):
             cleanup_dir()
             return "Video hazırlana bilmədi.", 502
+
+        if not ensure_compatible_mp4(raw_file, final_out):
+            cleanup_dir()
+            return "Video faylı uyğunlaşdırıla bilmədi.", 502
 
         @after_this_request
         def cleanup(response):
@@ -228,7 +325,7 @@ def download_video():
             return response
 
         return send_file(
-            video_file,
+            final_out,
             as_attachment=not is_preview,
             download_name="instagram_video.mp4",
             mimetype="video/mp4",
