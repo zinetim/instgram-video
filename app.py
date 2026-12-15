@@ -1,9 +1,11 @@
 import os
 import re
+import json
 import time
 import shutil
 import hashlib
 import tempfile
+import threading
 import subprocess
 from urllib.parse import urlparse, parse_qs, unquote
 from http.cookiejar import MozillaCookieJar
@@ -19,7 +21,7 @@ FFMPEG_PATH = SYSTEM_FFMPEG or imageio_ffmpeg.get_ffmpeg_exe()
 IG_PATTERN = re.compile(r"/(p|reel|reels|tv)/([A-Za-z0-9_-]+)")
 
 CACHE_DIR = os.path.join(tempfile.gettempdir(), "ig_video_cache")
-CACHE_TTL_SECONDS = 900  # 15 dəqiqə
+CACHE_TTL_SECONDS = 900
 os.makedirs(CACHE_DIR, exist_ok=True)
 
 
@@ -32,6 +34,25 @@ def cleanup_old_cache():
                 os.remove(path)
     except Exception:
         pass
+
+
+def write_status(media_id: str, payload: dict):
+    status_path = os.path.join(CACHE_DIR, f"{media_id}.json")
+    tmp_path = os.path.join(CACHE_DIR, f"{media_id}.json.tmp")
+    with open(tmp_path, "w", encoding="utf-8") as f:
+        json.dump(payload, f)
+    os.replace(tmp_path, status_path)
+
+
+def read_status(media_id: str):
+    status_path = os.path.join(CACHE_DIR, f"{media_id}.json")
+    if not os.path.exists(status_path):
+        return None
+    try:
+        with open(status_path, "r", encoding="utf-8") as f:
+            return json.load(f)
+    except Exception:
+        return None
 
 
 def is_instagram_url(url: str) -> bool:
@@ -156,11 +177,6 @@ def probe_media(file_path: str) -> dict:
 
 
 def build_compatible_mp4(input_path: str, output_path: str) -> tuple[bool, bool]:
-    """
-    H.264 (yuv420p) + AAC olduqda re-encode etmədən kopyalayır.
-    AV1/VP9/HEVC/10-bit olarsa, bütün telefon və sosial şəbəkələrin qəbul etməsi üçün
-    standart H.264 (yuv420p) + AAC formatına çevirir.
-    """
     info = probe_media(input_path)
     if not info["has_video"]:
         return False, False
@@ -175,7 +191,8 @@ def build_compatible_mp4(input_path: str, output_path: str) -> tuple[bool, bool]
     video_args = ["-c:v", "copy"] if is_h264 else [
         "-c:v", "libx264",
         "-preset", "veryfast",
-        "-crf", "19",
+        "-crf", "20",
+        "-threads", "2",
         "-profile:v", "high",
         "-level", "4.1",
         "-pix_fmt", "yuv420p",
@@ -206,60 +223,22 @@ def build_compatible_mp4(input_path: str, output_path: str) -> tuple[bool, bool]
         return False, False
 
 
-@app.route("/")
-def index():
-    return render_template("index.html")
-
-
-@app.route("/api/prepare", methods=["POST"])
-def prepare_video():
-    cleanup_old_cache()
-    data = request.get_json(silent=True) or {}
-    raw_url = (data.get("url") or "").strip()
-    if not raw_url:
-        return jsonify({"ok": False, "error": "Zəhmət olmasa Instagram linkini daxil edin."}), 400
-
+def process_video_job(media_id: str, ig_url: str):
     cookie_file = get_cookie_file()
     temp_dir = tempfile.mkdtemp(prefix="ig_work_")
+    cached_mp4 = os.path.join(CACHE_DIR, f"{media_id}.mp4")
 
     try:
-        ig_url = raw_url
-        if "instagram.com/share" in ig_url or "/share/" in ig_url:
-            resolved = resolve_share_url(ig_url, cookie_file)
-            if not resolved:
-                return jsonify({"ok": False, "error": "Paylaşma linki açıla bilmədi. Linki birbaşa postdan kopyalayın."}), 400
-            ig_url = resolved
-        else:
-            cleaned = extract_clean_ig_url(ig_url)
-            if cleaned:
-                ig_url = cleaned
-
-        if not is_instagram_url(ig_url):
-            return jsonify({"ok": False, "error": "Etibarlı Instagram Reels və ya Post linki daxil edin."}), 400
-
-        media_id = hashlib.sha256(ig_url.encode("utf-8")).hexdigest()[:16]
-        cached_mp4 = os.path.join(CACHE_DIR, f"{media_id}.mp4")
-
-        # Əgər keşdə hazırdırsa, dərhal qaytar (0 saniyə gözləmə)
-        if os.path.exists(cached_mp4) and os.path.getsize(cached_mp4) > 0:
-            os.utime(cached_mp4, None)
-            info = probe_media(cached_mp4)
-            size_mb = round(os.path.getsize(cached_mp4) / (1024 * 1024), 2)
-            return jsonify({
-                "ok": True,
-                "id": media_id,
-                "size_mb": size_mb,
-                "has_audio": info["has_audio"],
-                "preview_url": f"/media/{media_id}",
-                "download_url": f"/media/{media_id}?dl=1",
-            })
-
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
             "outtmpl": os.path.join(temp_dir, "raw.%(ext)s"),
             "ffmpeg_location": get_ffmpeg_dir(temp_dir),
-            "format": "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b",
+            "format": (
+                "bv*[vcodec^=avc1]+ba[acodec^=mp4a]/"
+                "bv*[vcodec*=h264]+ba[acodec*=mp4a]/"
+                "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b"
+            ),
             "merge_output_format": "mp4",
             "retries": 3,
             "fragment_retries": 3,
@@ -278,22 +257,24 @@ def prepare_video():
                         break
 
         if not os.path.exists(raw_file):
-            return jsonify({"ok": False, "error": "Video tapılmadı. Hesab gizli ola bilər."}), 502
+            write_status(media_id, {"ok": False, "status": "error", "error": "Video tapılmadı. Hesab gizli ola bilər."})
+            return
 
         tmp_out = os.path.join(CACHE_DIR, f"{media_id}.tmp.mp4")
         ok, has_audio = build_compatible_mp4(raw_file, tmp_out)
         if not ok:
             if os.path.exists(tmp_out):
                 os.remove(tmp_out)
-            return jsonify({"ok": False, "error": "Video emal edilə bilmədi."}), 502
+            write_status(media_id, {"ok": False, "status": "error", "error": "Video emal edilə bilmədi."})
+            return
 
         os.replace(tmp_out, cached_mp4)
         size_mb = round(os.path.getsize(cached_mp4) / (1024 * 1024), 2)
 
-        return jsonify({
+        write_status(media_id, {
             "ok": True,
+            "status": "ready",
             "id": media_id,
-            "title": yt_info.get("title") or "Instagram Video",
             "thumbnail": yt_info.get("thumbnail"),
             "duration": yt_info.get("duration"),
             "size_mb": size_mb,
@@ -301,14 +282,86 @@ def prepare_video():
             "preview_url": f"/media/{media_id}",
             "download_url": f"/media/{media_id}?dl=1",
         })
-
     except Exception:
-        app.logger.exception("Prepare error")
-        return jsonify({"ok": False, "error": "Video yüklənərkən xəta baş verdi. Bir az sonra yenidən yoxlayın."}), 502
+        app.logger.exception("Job error")
+        write_status(media_id, {"ok": False, "status": "error", "error": "Video yüklənərkən xəta baş verdi."})
     finally:
         shutil.rmtree(temp_dir, ignore_errors=True)
         if cookie_file and os.path.exists(cookie_file):
             os.remove(cookie_file)
+
+
+@app.route("/")
+def index():
+    return render_template("index.html")
+
+
+@app.route("/api/prepare", methods=["POST"])
+def prepare_video():
+    cleanup_old_cache()
+    data = request.get_json(silent=True) or {}
+    raw_url = (data.get("url") or "").strip()
+    if not raw_url:
+        return jsonify({"ok": False, "error": "Zəhmət olmasa Instagram linkini daxil edin."}), 400
+
+    cookie_file = get_cookie_file()
+    try:
+        ig_url = raw_url
+        if "instagram.com/share" in ig_url or "/share/" in ig_url:
+            resolved = resolve_share_url(ig_url, cookie_file)
+            if not resolved:
+                return jsonify({"ok": False, "error": "Paylaşma linki açıla bilmədi."}), 400
+            ig_url = resolved
+        else:
+            cleaned = extract_clean_ig_url(ig_url)
+            if cleaned:
+                ig_url = cleaned
+    finally:
+        if cookie_file and os.path.exists(cookie_file):
+            os.remove(cookie_file)
+
+    if not is_instagram_url(ig_url):
+        return jsonify({"ok": False, "error": "Etibarlı Instagram Reels və ya Post linki daxil edin."}), 400
+
+    media_id = hashlib.sha256(ig_url.encode("utf-8")).hexdigest()[:16]
+    cached_mp4 = os.path.join(CACHE_DIR, f"{media_id}.mp4")
+
+    if os.path.exists(cached_mp4) and os.path.getsize(cached_mp4) > 0:
+        os.utime(cached_mp4, None)
+        st = read_status(media_id)
+        if st and st.get("status") == "ready":
+            return jsonify(st)
+        info = probe_media(cached_mp4)
+        size_mb = round(os.path.getsize(cached_mp4) / (1024 * 1024), 2)
+        return jsonify({
+            "ok": True,
+            "status": "ready",
+            "id": media_id,
+            "size_mb": size_mb,
+            "has_audio": info["has_audio"],
+            "preview_url": f"/media/{media_id}",
+            "download_url": f"/media/{media_id}?dl=1",
+        })
+
+    existing = read_status(media_id)
+    if existing and existing.get("status") == "processing":
+        return jsonify({"ok": True, "status": "processing", "id": media_id})
+
+    write_status(media_id, {"ok": True, "status": "processing", "id": media_id})
+    t = threading.Thread(target=process_video_job, args=(media_id, ig_url), daemon=True)
+    t.start()
+
+    return jsonify({"ok": True, "status": "processing", "id": media_id})
+
+
+@app.route("/api/status/<media_id>")
+def job_status(media_id):
+    if not re.fullmatch(r"[a-f0-9]{16}", media_id):
+        return jsonify({"ok": False, "status": "error", "error": "Keçərsiz sorğu."}), 400
+    st = read_status(media_id)
+    if not st:
+        return jsonify({"ok": False, "status": "error", "error": "Sorğu tapılmadı."}), 404
+    return jsonify(st)
 
 
 @app.route("/media/<media_id>")
