@@ -2,7 +2,6 @@ import os
 import re
 import shutil
 import tempfile
-import subprocess
 from urllib.parse import urlparse, parse_qs, unquote, quote
 from http.cookiejar import MozillaCookieJar
 import yt_dlp
@@ -97,15 +96,9 @@ def resolve_share_url(url: str, cookie_file=None):
         return None
 
 
-def prepare_ffmpeg_for_ytdlp(temp_dir: str) -> str:
-    """
-    imageio-ffmpeg binar faylının adı standart 'ffmpeg' olmadığı üçün
-    yt-dlp bəzən birləşdirməni (merge) düzgün tanımır.
-    Müvəqqəti qovluqda standart 'ffmpeg' linki/kopyası yaradır.
-    """
+def get_ffmpeg_dir(temp_dir: str) -> str:
     if SYSTEM_FFMPEG:
         return os.path.dirname(SYSTEM_FFMPEG)
-
     target = os.path.join(temp_dir, "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
     if not os.path.exists(target):
         try:
@@ -115,82 +108,7 @@ def prepare_ffmpeg_for_ytdlp(temp_dir: str) -> str:
     return temp_dir
 
 
-def probe_streams(file_path: str) -> dict:
-    """Fayldakı video və səs axınlarının olub-olmadığını və kodeklərini yoxlayır."""
-    info = {"has_video": False, "has_audio": False, "vcodec": "", "acodec": ""}
-    try:
-        r = subprocess.run(
-            [FFMPEG_PATH, "-i", file_path],
-            capture_output=True,
-            text=True,
-            errors="ignore",
-            timeout=15,
-        )
-        stderr = r.stderr or ""
-        v_match = re.search(r"Stream #.*?: Video:\s*([a-zA-Z0-9_]+)", stderr)
-        a_match = re.search(r"Stream #.*?: Audio:\s*([a-zA-Z0-9_]+)", stderr)
-        if v_match:
-            info["has_video"] = True
-            info["vcodec"] = v_match.group(1).lower()
-        if a_match:
-            info["has_audio"] = True
-            info["acodec"] = a_match.group(1).lower()
-    except Exception as e:
-        app.logger.warning("Probe error: %s", e)
-    return info
-
-
-def finalize_original_mp4(input_path: str, output_path: str) -> bool:
-    """
-    Videonu orijinal keyfiyyəti pozmadan (re-encode etmədən) MP4 konteynerinə yığır.
-    Yalnız brauzer/MP4 ilə uyğunsuz kodek (məs. VP9, AV1, Opus) olarsa həmin axını çevirir.
-    """
-    streams = probe_streams(input_path)
-    if not streams["has_video"]:
-        return False
-
-    vcodec = streams["vcodec"]
-    acodec = streams["acodec"]
-
-    # Video H.264-dürsə kopyala, əks halda yalnız uyğunsuz videonu çevir
-    video_args = ["-c:v", "copy"] if vcodec in ("h264", "avc1") else [
-        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"
-    ]
-
-    # Səs varsa və AAC/MP3-dürsə kopyala, əks halda AAC-ə çevir
-    if streams["has_audio"]:
-        audio_args = ["-c:a", "copy"] if acodec in ("aac", "mp3") else [
-            "-c:a", "aac", "-b:a", "192k"
-        ]
-    else:
-        audio_args = []
-
-    cmd = [
-        FFMPEG_PATH, "-y",
-        "-i", input_path,
-        "-map", "0:v:0",
-        *(["-map", "0:a:0"] if streams["has_audio"] else []),
-        *video_args,
-        *audio_args,
-        "-movflags", "+faststart",
-        output_path,
-    ]
-    try:
-        r = subprocess.run(cmd, capture_output=True, timeout=180)
-        if r.returncode != 0:
-            app.logger.error("FFmpeg finalize error: %s", r.stderr.decode(errors="ignore")[:800])
-            return False
-        return os.path.exists(output_path) and os.path.getsize(output_path) > 0
-    except Exception as e:
-        app.logger.exception("FFmpeg exception: %s", e)
-        return False
-
-
 def get_preview_info(url: str, cookie_file):
-    """
-    Önizləmə üçün thumbnail çıxarır və həm səs, həm görüntünün zəmanətli işləməsi üçün
-    birləşdirilmiş /download?preview=1 axınını qaytarır.
-    """
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -204,8 +122,7 @@ def get_preview_info(url: str, cookie_file):
             if not info:
                 return None, None
             thumbnail = info.get("thumbnail")
-            formats = info.get("formats") or []
-            if formats or info.get("url"):
+            if info.get("formats") or info.get("url"):
                 return f"/download?url={quote(url)}&preview=1", thumbnail
             return None, None
     except Exception:
@@ -256,8 +173,7 @@ def download_video():
     is_preview = request.args.get("preview") == "1"
     cookie_file = get_cookie_file()
     temp_dir = tempfile.mkdtemp(prefix="ig_dl_")
-    output_template = os.path.join(temp_dir, "raw.%(ext)s")
-    final_out = os.path.join(temp_dir, "original_ready.mp4")
+    output_template = os.path.join(temp_dir, "video.%(ext)s")
 
     def cleanup_dir():
         try:
@@ -279,13 +195,11 @@ def download_video():
             cleanup_dir()
             return "Keçərsiz link.", 400
 
-        ffmpeg_dir = prepare_ffmpeg_for_ytdlp(temp_dir)
-
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
             "outtmpl": output_template,
-            "ffmpeg_location": ffmpeg_dir,
+            "ffmpeg_location": get_ffmpeg_dir(temp_dir),
             "format": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b",
             "merge_output_format": "mp4",
             "retries": 3,
@@ -296,21 +210,17 @@ def download_video():
 
         with yt_dlp.YoutubeDL(ydl_opts) as ydl:
             info = ydl.extract_info(ig_url, download=True)
-            raw_file = ydl.prepare_filename(info)
-            if not os.path.exists(raw_file):
-                base, _ = os.path.splitext(raw_file)
+            video_file = ydl.prepare_filename(info)
+            if not os.path.exists(video_file):
+                base, _ = os.path.splitext(video_file)
                 for ext in (".mp4", ".mkv", ".webm"):
                     if os.path.exists(base + ext):
-                        raw_file = base + ext
+                        video_file = base + ext
                         break
 
-        if not os.path.exists(raw_file):
+        if not os.path.exists(video_file):
             cleanup_dir()
             return "Video hazırlana bilmədi.", 502
-
-        if not finalize_original_mp4(raw_file, final_out):
-            cleanup_dir()
-            return "Video faylı emal edilə bilmədi.", 502
 
         @after_this_request
         def cleanup(response):
@@ -318,7 +228,7 @@ def download_video():
             return response
 
         return send_file(
-            final_out,
+            video_file,
             as_attachment=not is_preview,
             download_name="instagram_video.mp4",
             mimetype="video/mp4",
