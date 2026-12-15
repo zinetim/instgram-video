@@ -361,7 +361,7 @@
     <div class="footer">Reels, Video Post və /share/ linkləri dəstəklənir</div>
   </main>
 
-  <script>
+ <script>
     const form = document.getElementById("fetchForm");
     const urlInput = document.getElementById("urlInput");
     const pasteBtn = document.getElementById("pasteBtn");
@@ -373,6 +373,33 @@
     const metaRow = document.getElementById("metaRow");
     const downloadLink = document.getElementById("downloadLink");
     const resetBtn = document.getElementById("resetBtn");
+
+    async function safeJson(res) {
+      const text = await res.text();
+      if (!text) {
+        throw new Error(`Server boş cavab qaytardı (HTTP ${res.status}).`);
+      }
+      try {
+        return JSON.parse(text);
+      } catch {
+        throw new Error(`Server xətası (HTTP ${res.status}).`);
+      }
+    }
+
+    function showResult(data) {
+      if (data.thumbnail) videoPlayer.poster = data.thumbnail;
+      videoPlayer.src = data.preview_url;
+      downloadLink.href = data.download_url;
+
+      const pills = [];
+      pills.push(`<span class="pill ${data.has_audio ? "audio-ok" : ""}">${data.has_audio ? "🔊 Səsli" : "🔇 Səssiz"}</span>`);
+      pills.push(`<span class="pill">🎬 H.264 MP4</span>`);
+      if (data.size_mb) pills.push(`<span class="pill">📦 ${data.size_mb} MB</span>`);
+      if (data.duration) pills.push(`<span class="pill">⏱ ${Math.round(data.duration)} san</span>`);
+      metaRow.innerHTML = pills.join("");
+
+      resultBox.style.display = "block";
+    }
 
     pasteBtn.addEventListener("click", async () => {
       try {
@@ -410,24 +437,22 @@
           headers: { "Content-Type": "application/json" },
           body: JSON.stringify({ url }),
         });
-        const data = await res.json();
+        let data = await safeJson(res);
 
         if (!res.ok || !data.ok) {
           throw new Error(data.error || "Video hazırlana bilmədi.");
         }
 
-        if (data.thumbnail) videoPlayer.poster = data.thumbnail;
-        videoPlayer.src = data.preview_url;
-        downloadLink.href = data.download_url;
+        while (data.status === "processing") {
+          await new Promise((r) => setTimeout(r, 1200));
+          const stRes = await fetch(`/api/status/${data.id}`);
+          data = await safeJson(stRes);
+          if (data.status === "error" || !data.ok) {
+            throw new Error(data.error || "Video emal edilə bilmədi.");
+          }
+        }
 
-        const pills = [];
-        pills.push(`<span class="pill ${data.has_audio ? "audio-ok" : ""}">${data.has_audio ? "🔊 Səsli" : "🔇 Səssiz"}</span>`);
-        pills.push(`<span class="pill">🎬 H.264 MP4</span>`);
-        if (data.size_mb) pills.push(`<span class="pill">📦 ${data.size_mb} MB</span>`);
-        if (data.duration) pills.push(`<span class="pill">⏱ ${Math.round(data.duration)} san</span>`);
-        metaRow.innerHTML = pills.join("");
-
-        resultBox.style.display = "block";
+        showResult(data);
       } catch (err) {
         errorBox.textContent = err.message || "Xəta baş verdi.";
         errorBox.style.display = "block";
