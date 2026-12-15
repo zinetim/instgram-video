@@ -1,440 +1,125 @@
 <!DOCTYPE html>
 <html lang="az">
 <head>
-  <meta charset="UTF-8" />
-  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
-  <title>InstaSave — Sürətli Instagram Video Yükləyici</title>
-  <link rel="preconnect" href="https://fonts.googleapis.com" />
-  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
-  <link href="https://fonts.googleapis.com/css2?family=Plus+Jakarta+Sans:wght@400;500;600;700;800&display=swap" rel="stylesheet" />
-  <style>
-    :root {
-      --bg: #09090b;
-      --card: rgba(24, 24, 27, 0.72);
-      --border: rgba(255, 255, 255, 0.1);
-      --text: #fafafa;
-      --muted: #a1a1aa;
-      --ig-grad: linear-gradient(135deg, #f58529 0%, #dd2a7b 50%, #8134af 100%);
-      --success: #22c55e;
-      --danger: #ef4444;
-    }
-
-    * { box-sizing: border-box; margin: 0; padding: 0; }
-
-    body {
-      font-family: 'Plus Jakarta Sans', -apple-system, BlinkMacSystemFont, sans-serif;
-      background-color: var(--bg);
-      color: var(--text);
-      min-height: 100vh;
-      display: flex;
-      flex-direction: column;
-      align-items: center;
-      justify-content: center;
-      padding: 24px 16px;
-      overflow-x: hidden;
-      position: relative;
-    }
-
-    /* Arxa plan işıq effektləri */
-    .glow {
-      position: fixed;
-      width: 480px;
-      height: 480px;
-      border-radius: 50%;
-      filter: blur(120px);
-      opacity: 0.22;
-      z-index: -1;
-      pointer-events: none;
-    }
-    .glow-1 { top: -140px; left: -120px; background: #dd2a7b; }
-    .glow-2 { bottom: -140px; right: -120px; background: #8134af; }
-
-    .container {
-      width: 100%;
-      max-width: 560px;
-    }
-
-    .header {
-      text-align: center;
-      margin-bottom: 28px;
-    }
-
-    .badge {
-      display: inline-flex;
-      align-items: center;
-      gap: 6px;
-      padding: 6px 14px;
-      border-radius: 999px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid var(--border);
-      font-size: 12px;
-      font-weight: 600;
-      color: #e4e4e7;
-      margin-bottom: 14px;
-    }
-
-    .badge-dot {
-      width: 7px;
-      height: 7px;
-      border-radius: 50%;
-      background: var(--success);
-      box-shadow: 0 0 8px var(--success);
-    }
-
-    h1 {
-      font-size: clamp(1.75rem, 4vw, 2.35rem);
-      font-weight: 800;
-      letter-spacing: -0.03em;
-      line-height: 1.15;
-      margin-bottom: 10px;
-    }
-
-    .gradient-text {
-      background: var(--ig-grad);
-      -webkit-background-clip: text;
-      -webkit-text-fill-color: transparent;
-    }
-
-    .subtitle {
-      color: var(--muted);
-      font-size: 14.5px;
-      line-height: 1.5;
-    }
-
-    .card {
-      background: var(--card);
-      backdrop-filter: blur(24px);
-      -webkit-backdrop-filter: blur(24px);
-      border: 1px solid var(--border);
-      border-radius: 24px;
-      padding: 22px;
-      box-shadow: 0 24px 60px rgba(0, 0, 0, 0.45);
-    }
-
-    .input-group {
-      position: relative;
-      display: flex;
-      align-items: center;
-      background: rgba(9, 9, 11, 0.75);
-      border: 1px solid rgba(255, 255, 255, 0.12);
-      border-radius: 16px;
-      padding: 6px 8px 6px 16px;
-      transition: border-color 0.2s, box-shadow 0.2s;
-    }
-
-    .input-group:focus-within {
-      border-color: #dd2a7b;
-      box-shadow: 0 0 0 3px rgba(221, 42, 123, 0.18);
-    }
-
-    .input-group input {
-      flex: 1;
-      min-width: 0;
-      background: transparent;
-      border: none;
-      outline: none;
-      color: var(--text);
-      font-size: 14.5px;
-      font-family: inherit;
-      padding: 10px 8px 10px 0;
-    }
-
-    .input-group input::placeholder {
-      color: #71717a;
-    }
-
-    .paste-btn {
-      background: rgba(255, 255, 255, 0.08);
-      color: #e4e4e7;
-      border: 1px solid rgba(255, 255, 255, 0.08);
-      border-radius: 10px;
-      padding: 8px 12px;
-      font-size: 12.5px;
-      font-weight: 600;
-      font-family: inherit;
-      cursor: pointer;
-      transition: background 0.15s;
-      white-space: nowrap;
-    }
-
-    .paste-btn:hover { background: rgba(255, 255, 255, 0.14); }
-
-    .submit-btn {
-      width: 100%;
-      margin-top: 12px;
-      padding: 14px 20px;
-      border: none;
-      border-radius: 16px;
-      background: var(--ig-grad);
-      color: #fff;
-      font-size: 15px;
-      font-weight: 700;
-      font-family: inherit;
-      cursor: pointer;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 10px;
-      transition: transform 0.15s, opacity 0.15s, box-shadow 0.2s;
-      box-shadow: 0 10px 28px rgba(221, 42, 123, 0.3);
-    }
-
-    .submit-btn:hover:not(:disabled) {
-      transform: translateY(-1px);
-      box-shadow: 0 14px 32px rgba(221, 42, 123, 0.42);
-    }
-
-    .submit-btn:disabled {
-      opacity: 0.7;
-      cursor: not-allowed;
-    }
-
-    .spinner {
-      width: 18px;
-      height: 18px;
-      border: 2.5px solid rgba(255, 255, 255, 0.3);
-      border-top-color: #fff;
-      border-radius: 50%;
-      animation: spin 0.7s linear infinite;
-      display: none;
-    }
-    .loading .spinner { display: inline-block; }
-
-    @keyframes spin { to { transform: rotate(360deg); } }
-
-    .error-box {
-      display: none;
-      margin-top: 14px;
-      padding: 12px 14px;
-      border-radius: 12px;
-      background: rgba(239, 68, 68, 0.12);
-      border: 1px solid rgba(239, 68, 68, 0.35);
-      color: #fca5a5;
-      font-size: 13.5px;
-      line-height: 1.4;
-    }
-
-    .result-box {
-      display: none;
-      margin-top: 20px;
-      padding-top: 20px;
-      border-top: 1px solid var(--border);
-      animation: fadeIn 0.3s ease;
-    }
-
-    @keyframes fadeIn {
-      from { opacity: 0; transform: translateY(8px); }
-      to { opacity: 1; transform: translateY(0); }
-    }
-
-    .video-wrap {
-      border-radius: 16px;
-      overflow: hidden;
-      background: #000;
-      border: 1px solid var(--border);
-      margin-bottom: 14px;
-    }
-
-    video {
-      width: 100%;
-      max-height: 460px;
-      display: block;
-      outline: none;
-    }
-
-    .meta-row {
-      display: flex;
-      flex-wrap: wrap;
-      gap: 8px;
-      margin-bottom: 14px;
-    }
-
-    .pill {
-      font-size: 12px;
-      font-weight: 600;
-      padding: 5px 10px;
-      border-radius: 8px;
-      background: rgba(255, 255, 255, 0.06);
-      border: 1px solid var(--border);
-      color: #d4d4d8;
-    }
-
-    .pill.audio-ok {
-      background: rgba(34, 197, 94, 0.12);
-      border-color: rgba(34, 197, 94, 0.3);
-      color: #86efac;
-    }
-
-    .actions {
-      display: grid;
-      grid-template-columns: 1fr auto;
-      gap: 10px;
-    }
-
-    .dl-btn {
-      text-decoration: none;
-      background: #fafafa;
-      color: #09090b;
-      padding: 13px 18px;
-      border-radius: 14px;
-      font-size: 14.5px;
-      font-weight: 700;
-      display: flex;
-      align-items: center;
-      justify-content: center;
-      gap: 8px;
-      transition: transform 0.15s, background 0.15s;
-    }
-
-    .dl-btn:hover { background: #e4e4e7; transform: translateY(-1px); }
-
-    .reset-btn {
-      background: rgba(255, 255, 255, 0.07);
-      border: 1px solid var(--border);
-      color: #e4e4e7;
-      padding: 13px 16px;
-      border-radius: 14px;
-      font-size: 13.5px;
-      font-weight: 600;
-      font-family: inherit;
-      cursor: pointer;
-    }
-
-    .reset-btn:hover { background: rgba(255, 255, 255, 0.12); }
-
-    .footer {
-      margin-top: 22px;
-      text-align: center;
-      font-size: 12.5px;
-      color: #71717a;
-    }
-  </style>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>Instagram Video Yükləyici</title>
+    <style>
+        * { box-sizing: border-box; font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif; }
+        body {
+            background: linear-gradient(135deg, #833ab4, #fd1d1d, #fcb045);
+            min-height: 100vh;
+            display: flex;
+            align-items: center;
+            justify-content: center;
+            margin: 0;
+            padding: 20px;
+        }
+        .card {
+            background: #fff;
+            padding: 30px;
+            border-radius: 16px;
+            box-shadow: 0 15px 35px rgba(0,0,0,0.2);
+            width: 100%;
+            max-width: 450px;
+            text-align: center;
+        }
+        h2 { margin-top: 0; color: #262626; }
+        input {
+            width: 100%;
+            padding: 14px;
+            border: 2px solid #efefef;
+            border-radius: 10px;
+            font-size: 15px;
+            outline: none;
+            transition: 0.3s;
+        }
+        input:focus { border-color: #e1306c; }
+        button {
+            width: 100%;
+            padding: 14px;
+            margin-top: 15px;
+            background: #e1306c;
+            color: white;
+            border: none;
+            border-radius: 10px;
+            font-size: 16px;
+            font-weight: bold;
+            cursor: pointer;
+            transition: 0.3s;
+        }
+        button:hover { background: #c13584; }
+        button:disabled { background: #ccc; cursor: not-allowed; }
+        .result { margin-top: 25px; display: none; }
+        video { width: 100%; border-radius: 10px; margin-bottom: 15px; max-height: 350px; background: #000; }
+        .download-btn {
+            display: inline-block;
+            width: 100%;
+            padding: 12px;
+            background: #28a745;
+            color: #fff;
+            text-decoration: none;
+            border-radius: 10px;
+            font-weight: bold;
+        }
+        .error { color: #d93025; margin-top: 15px; font-size: 14px; }
+    </style>
 </head>
 <body>
-  <div class="glow glow-1"></div>
-  <div class="glow glow-2"></div>
 
-  <main class="container">
-    <div class="header">
-      <div class="badge"><span class="badge-dot"></span> Səsli • H.264 MP4 • Yüksək Sürət</div>
-      <h1>Instagram <span class="gradient-text">Video Yüklə</span></h1>
-      <p class="subtitle">Reels, Post və Paylaşma linklərini yapışdırın — bütün cihaz və sosial şəbəkələrə uyğun orijinal MP4 əldə edin.</p>
+<div class="card">
+    <h2>Instagram Video Yüklə</h2>
+    <input type="text" id="urlInput" placeholder="Reels və ya Post linkini yapışdırın...">
+    <button id="fetchBtn" onclick="fetchVideo()">Videonu Gətir</button>
+    <div id="errorMsg" class="error"></div>
+
+    <div id="resultBox" class="result">
+        <video id="videoPreview" controls></video>
+        <a id="downloadLink" class="download-btn" href="#" target="_blank" download="video.mp4">Cihaza Yüklə (MP4)</a>
     </div>
+</div>
 
-    <section class="card">
-      <form id="fetchForm">
-        <div class="input-group">
-          <input
-            type="url"
-            id="urlInput"
-            placeholder="https://www.instagram.com/reel/..."
-            autocomplete="off"
-            required
-          />
-          <button type="button" class="paste-btn" id="pasteBtn">Yapışdır</button>
-        </div>
-
-        <button type="submit" class="submit-btn" id="submitBtn">
-          <span class="spinner"></span>
-          <span id="btnText">Videonu Hazırla</span>
-        </button>
-      </form>
-
-      <div class="error-box" id="errorBox"></div>
-
-      <div class="result-box" id="resultBox">
-        <div class="video-wrap">
-          <video id="videoPlayer" controls playsinline preload="metadata"></video>
-        </div>
-
-        <div class="meta-row" id="metaRow"></div>
-
-        <div class="actions">
-          <a id="downloadLink" class="dl-btn" href="#" download="instagram_video.mp4">
-            ⬇ MP4 Yüklə
-          </a>
-          <button type="button" class="reset-btn" id="resetBtn">Yeni Link</button>
-        </div>
-      </div>
-    </section>
-
-    <div class="footer">Reels, Video Post və /share/ linkləri dəstəklənir</div>
-  </main>
 <script>
-    const form = document.getElementById("fetchForm");
-    const urlInput = document.getElementById("urlInput");
-    const pasteBtn = document.getElementById("pasteBtn");
-    const submitBtn = document.getElementById("submitBtn");
-    const btnText = document.getElementById("btnText");
-    const errorBox = document.getElementById("errorBox");
-    const resultBox = document.getElementById("resultBox");
-    const videoPlayer = document.getElementById("videoPlayer");
-    const metaRow = document.getElementById("metaRow");
-    const downloadLink = document.getElementById("downloadLink");
-    const resetBtn = document.getElementById("resetBtn");
+    async function fetchVideo() {
+        const url = document.getElementById('urlInput').value.trim();
+        const btn = document.getElementById('fetchBtn');
+        const errorMsg = document.getElementById('errorMsg');
+        const resultBox = document.getElementById('resultBox');
 
-    pasteBtn.addEventListener("click", async () => {
-      try {
-        const text = await navigator.clipboard.readText();
-        if (text) urlInput.value = text.trim();
-        urlInput.focus();
-      } catch {
-        urlInput.focus();
-      }
-    });
+        errorMsg.innerText = '';
+        resultBox.style.display = 'none';
 
-    resetBtn.addEventListener("click", () => {
-      urlInput.value = "";
-      resultBox.style.display = "none";
-      errorBox.style.display = "none";
-      videoPlayer.removeAttribute("src");
-      videoPlayer.load();
-      urlInput.focus();
-    });
-
-    form.addEventListener("submit", async (e) => {
-      e.preventDefault();
-      const url = urlInput.value.trim();
-      if (!url) return;
-
-      errorBox.style.display = "none";
-      resultBox.style.display = "none";
-      submitBtn.disabled = true;
-      submitBtn.classList.add("loading");
-      btnText.textContent = "Yüklənir...";
-
-      try {
-        const res = await fetch("/api/prepare", {
-          method: "POST",
-          headers: { "Content-Type": "application/json" },
-          body: JSON.stringify({ url }),
-        });
-
-        const text = await res.text();
-        const data = text ? JSON.parse(text) : {};
-
-        if (!res.ok || !data.ok) {
-          throw new Error(data.error || `Server xətası (HTTP ${res.status}).`);
+        if (!url) {
+            errorMsg.innerText = 'Link daxil etməmisiniz!';
+            return;
         }
 
-        if (data.thumbnail) videoPlayer.poster = data.thumbnail;
-        videoPlayer.src = data.preview_url;
-        downloadLink.href = data.download_url;
+        btn.disabled = true;
+        btn.innerText = 'Axtarılır...';
 
-        metaRow.innerHTML = `
-          <span class="pill audio-ok">🔊 Səsli</span>
-          <span class="pill">🎬 Orijinal MP4</span>
-        `;
-        resultBox.style.display = "block";
-      } catch (err) {
-        errorBox.textContent = err.message || "Xəta baş verdi.";
-        errorBox.style.display = "block";
-      } finally {
-        submitBtn.disabled = false;
-        submitBtn.classList.remove("loading");
-        btnText.textContent = "Videonu Hazırla";
-      }
-    });
-  </script>
+        try {
+            const response = await fetch('/get_video', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ url: url })
+            });
+            const data = await response.json();
+
+            if (response.ok) {
+                document.getElementById('videoPreview').src = data.video_url;
+                document.getElementById('downloadLink').href = data.video_url;
+                resultBox.style.display = 'block';
+            } else {
+                errorMsg.innerText = data.error || 'Xəta baş verdi.';
+            }
+        } catch (err) {
+            errorMsg.innerText = 'Serverlə əlaqə kəsildi.';
+        } finally {
+            btn.disabled = false;
+            btn.innerText = 'Videonu Gətir';
+        }
+    }
+</script>
+
 </body>
 </html>
