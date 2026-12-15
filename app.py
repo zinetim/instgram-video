@@ -1,5 +1,6 @@
 import os
 import re
+import shutil
 import tempfile
 import subprocess
 from urllib.parse import urlparse, parse_qs, unquote, quote
@@ -11,8 +12,9 @@ from flask import Flask, render_template, request, after_this_request, send_file
 
 app = Flask(__name__)
 
-FFMPEG_PATH = imageio_ffmpeg.get_ffmpeg_exe()
-IG_PATTERN = re.compile(r"/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)")
+SYSTEM_FFMPEG = shutil.which("ffmpeg")
+FFMPEG_PATH = SYSTEM_FFMPEG or imageio_ffmpeg.get_ffmpeg_exe()
+IG_PATTERN = re.compile(r"/(p|reel|reels|tv)/([A-Za-z0-9_-]+)")
 
 
 def is_instagram_url(url: str) -> bool:
@@ -25,8 +27,10 @@ def extract_clean_ig_url(raw_url: str):
     decoded = unquote(raw_url).replace("\\/", "/")
     match = IG_PATTERN.search(decoded)
     if match:
-        shortcode = match.group(1)
-        return f"https://www.instagram.com/reel/{shortcode}/"
+        kind, shortcode = match.group(1), match.group(2)
+        if kind == "reels":
+            kind = "reel"
+        return f"https://www.instagram.com/{kind}/{shortcode}/"
     return None
 
 
@@ -43,7 +47,10 @@ def get_cookie_file():
 def resolve_share_url(url: str, cookie_file=None):
     session = requests.Session()
     session.headers.update({
-        "User-Agent": "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1",
+        "User-Agent": (
+            "Mozilla/5.0 (iPhone; CPU iPhone OS 17_5 like Mac OS X) "
+            "AppleWebKit/605.1.15 (KHTML, like Gecko) Version/17.5 Mobile/15E148 Safari/604.1"
+        ),
         "Accept": "text/html,application/xhtml+xml,application/xml;q=0.9,*/*;q=0.8",
         "Accept-Language": "en-US,en;q=0.9",
     })
@@ -74,7 +81,7 @@ def resolve_share_url(url: str, cookie_file=None):
             r'<link[^>]+rel="canonical"[^>]+href="([^"]+)"',
             r'<meta[^>]+property="og:url"[^>]+content="([^"]+)"',
             r'"canonical_url"\s*:\s*"([^"]+)"',
-            r'instagram\.com/(?:p|reel|reels)/([A-Za-z0-9_-]+)',
+            r'instagram\.com/(?:p|reel|reels|tv)/([A-Za-z0-9_-]+)',
         ]
         for pattern in html_patterns:
             match = re.search(pattern, resp.text)
@@ -90,8 +97,100 @@ def resolve_share_url(url: str, cookie_file=None):
         return None
 
 
+def prepare_ffmpeg_for_ytdlp(temp_dir: str) -> str:
+    """
+    imageio-ffmpeg binar faylının adı standart 'ffmpeg' olmadığı üçün
+    yt-dlp bəzən birləşdirməni (merge) düzgün tanımır.
+    Müvəqqəti qovluqda standart 'ffmpeg' linki/kopyası yaradır.
+    """
+    if SYSTEM_FFMPEG:
+        return os.path.dirname(SYSTEM_FFMPEG)
+
+    target = os.path.join(temp_dir, "ffmpeg.exe" if os.name == "nt" else "ffmpeg")
+    if not os.path.exists(target):
+        try:
+            os.symlink(FFMPEG_PATH, target)
+        except OSError:
+            shutil.copy2(FFMPEG_PATH, target)
+    return temp_dir
+
+
+def probe_streams(file_path: str) -> dict:
+    """Fayldakı video və səs axınlarının olub-olmadığını və kodeklərini yoxlayır."""
+    info = {"has_video": False, "has_audio": False, "vcodec": "", "acodec": ""}
+    try:
+        r = subprocess.run(
+            [FFMPEG_PATH, "-i", file_path],
+            capture_output=True,
+            text=True,
+            errors="ignore",
+            timeout=15,
+        )
+        stderr = r.stderr or ""
+        v_match = re.search(r"Stream #.*?: Video:\s*([a-zA-Z0-9_]+)", stderr)
+        a_match = re.search(r"Stream #.*?: Audio:\s*([a-zA-Z0-9_]+)", stderr)
+        if v_match:
+            info["has_video"] = True
+            info["vcodec"] = v_match.group(1).lower()
+        if a_match:
+            info["has_audio"] = True
+            info["acodec"] = a_match.group(1).lower()
+    except Exception as e:
+        app.logger.warning("Probe error: %s", e)
+    return info
+
+
+def finalize_original_mp4(input_path: str, output_path: str) -> bool:
+    """
+    Videonu orijinal keyfiyyəti pozmadan (re-encode etmədən) MP4 konteynerinə yığır.
+    Yalnız brauzer/MP4 ilə uyğunsuz kodek (məs. VP9, AV1, Opus) olarsa həmin axını çevirir.
+    """
+    streams = probe_streams(input_path)
+    if not streams["has_video"]:
+        return False
+
+    vcodec = streams["vcodec"]
+    acodec = streams["acodec"]
+
+    # Video H.264-dürsə kopyala, əks halda yalnız uyğunsuz videonu çevir
+    video_args = ["-c:v", "copy"] if vcodec in ("h264", "avc1") else [
+        "-c:v", "libx264", "-preset", "fast", "-crf", "18", "-pix_fmt", "yuv420p"
+    ]
+
+    # Səs varsa və AAC/MP3-dürsə kopyala, əks halda AAC-ə çevir
+    if streams["has_audio"]:
+        audio_args = ["-c:a", "copy"] if acodec in ("aac", "mp3") else [
+            "-c:a", "aac", "-b:a", "192k"
+        ]
+    else:
+        audio_args = []
+
+    cmd = [
+        FFMPEG_PATH, "-y",
+        "-i", input_path,
+        "-map", "0:v:0",
+        *(["-map", "0:a:0"] if streams["has_audio"] else []),
+        *video_args,
+        *audio_args,
+        "-movflags", "+faststart",
+        output_path,
+    ]
+    try:
+        r = subprocess.run(cmd, capture_output=True, timeout=180)
+        if r.returncode != 0:
+            app.logger.error("FFmpeg finalize error: %s", r.stderr.decode(errors="ignore")[:800])
+            return False
+        return os.path.exists(output_path) and os.path.getsize(output_path) > 0
+    except Exception as e:
+        app.logger.exception("FFmpeg exception: %s", e)
+        return False
+
+
 def get_preview_info(url: str, cookie_file):
-    """Yalnız səsli video varsa birbaşa URL, əks halda serverdə birləşdirilmiş önizləmə linki qaytarır."""
+    """
+    Önizləmə üçün thumbnail çıxarır və həm səs, həm görüntünün zəmanətli işləməsi üçün
+    birləşdirilmiş /download?preview=1 axınını qaytarır.
+    """
     ydl_opts = {
         "quiet": True,
         "no_warnings": True,
@@ -104,61 +203,13 @@ def get_preview_info(url: str, cookie_file):
             info = ydl.extract_info(url, download=False)
             if not info:
                 return None, None
-            formats = info.get("formats") or []
             thumbnail = info.get("thumbnail")
-
-            # Yalnız HƏM videosu, HƏM səsi olan birləşmiş formatı axtarırıq
-            muxed = [
-                f for f in formats
-                if f.get("ext") == "mp4"
-                and f.get("url")
-                and f.get("vcodec") not in (None, "none")
-                and f.get("acodec") not in (None, "none")
-            ]
-            if muxed:
-                best = max(muxed, key=lambda f: (f.get("height") or 0, f.get("tbr") or 0))
-                return best["url"], thumbnail
-
-            # Ayrı video + səs axınları varsa, önizləməni də /download?preview=1 ilə səsli veririk
+            formats = info.get("formats") or []
             if formats or info.get("url"):
                 return f"/download?url={quote(url)}&preview=1", thumbnail
-
             return None, None
     except Exception:
         return None, None
-
-
-def prepare_for_tiktok(input_path: str, output_path: str) -> bool:
-    """
-    Videonu və səsi TikTok-un qəbul etdiyi H.264 (yuv420p) + AAC formatına çevirir.
-    """
-    cmd = [
-        FFMPEG_PATH, "-y",
-        "-i", input_path,
-        "-map", "0:v:0",
-        "-map", "0:a:0?",
-        "-c:v", "libx264",
-        "-preset", "ultrafast",
-        "-crf", "22",
-        "-profile:v", "high",
-        "-level", "4.1",
-        "-pix_fmt", "yuv420p",
-        "-c:a", "aac",
-        "-b:a", "192k",
-        "-ar", "48000",
-        "-ac", "2",
-        "-movflags", "+faststart",
-        output_path,
-    ]
-    try:
-        r = subprocess.run(cmd, capture_output=True, timeout=180)
-        if r.returncode != 0:
-            app.logger.error("FFmpeg error: %s", r.stderr.decode(errors="ignore")[:800])
-            return False
-        return os.path.exists(output_path) and os.path.getsize(output_path) > 0
-    except Exception as e:
-        app.logger.exception("FFmpeg exception: %s", e)
-        return False
 
 
 @app.route("/", methods=["GET", "POST"])
@@ -206,7 +257,7 @@ def download_video():
     cookie_file = get_cookie_file()
     temp_dir = tempfile.mkdtemp(prefix="ig_dl_")
     output_template = os.path.join(temp_dir, "raw.%(ext)s")
-    ready_out = os.path.join(temp_dir, "tiktok_ready.mp4")
+    final_out = os.path.join(temp_dir, "original_ready.mp4")
 
     def cleanup_dir():
         try:
@@ -228,14 +279,17 @@ def download_video():
             cleanup_dir()
             return "Keçərsiz link.", 400
 
-        # Həm video, həm səs axınını yüklə və FFmpeg ilə birləşdir
+        ffmpeg_dir = prepare_ffmpeg_for_ytdlp(temp_dir)
+
         ydl_opts = {
             "quiet": True,
             "no_warnings": True,
             "outtmpl": output_template,
-            "ffmpeg_location": FFMPEG_PATH,
-            "format": "bestvideo+bestaudio/best",
+            "ffmpeg_location": ffmpeg_dir,
+            "format": "bv*[ext=mp4]+ba[ext=m4a]/bv*+ba/b[ext=mp4]/b",
             "merge_output_format": "mp4",
+            "retries": 3,
+            "fragment_retries": 3,
         }
         if cookie_file:
             ydl_opts["cookiefile"] = cookie_file
@@ -254,9 +308,9 @@ def download_video():
             cleanup_dir()
             return "Video hazırlana bilmədi.", 502
 
-        if not prepare_for_tiktok(raw_file, ready_out):
+        if not finalize_original_mp4(raw_file, final_out):
             cleanup_dir()
-            return "Video TikTok formatına çevrilə bilmədi.", 502
+            return "Video faylı emal edilə bilmədi.", 502
 
         @after_this_request
         def cleanup(response):
@@ -264,10 +318,11 @@ def download_video():
             return response
 
         return send_file(
-            ready_out,
+            final_out,
             as_attachment=not is_preview,
             download_name="instagram_video.mp4",
             mimetype="video/mp4",
+            conditional=True,
         )
 
     except Exception:
