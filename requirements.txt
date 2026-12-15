@@ -1,3 +1,4 @@
 Flask==3.0.3
-yt-dlp==2024.10.22
+yt-dlp
 gunicorn==23.0.0
+requests
